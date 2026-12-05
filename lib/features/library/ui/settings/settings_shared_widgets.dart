@@ -195,7 +195,58 @@ class _SettingsFloatingLyricPreviewState
           ? FontWeight.w700
           : FontWeight.normal,
     );
+    const previousSamples = [
+      '再远一点的旧歌词',
+      '刚才唱过的歌词',
+      '上一句保留的歌词',
+      '上一行歌词预览',
+    ];
+    const nextSamples = [
+      '下一行即将滚动上来',
+      '再往后的未来歌词',
+      '第三行预告歌词',
+      '第四行预告歌词',
+      '第五行预告歌词',
+    ];
     const line = '让每一句歌词，都有自己的颜色';
+
+    final prevCount = provider.previousLineCount;
+    final nextCount = provider.effectiveNextLineCount;
+    final prevLines = prevCount > 0
+        ? previousSamples.sublist(previousSamples.length - prevCount)
+        : const <String>[];
+    final nextLines = nextCount > 0
+        ? nextSamples.take(nextCount).toList(growable: false)
+        : const <String>[];
+
+    List<Shadow> textShadowsFor(double lineAlphaScale, double size) {
+      if (!provider.textShadowEnabled) return const [];
+      final color = provider.shadowColor.withValues(
+        alpha: (provider.shadowColor.a * lineAlphaScale).clamp(0.0, 1.0),
+      );
+      final blur = (size * 0.04).clamp(0.6, 2.0);
+      final drop = (size * 0.045).clamp(0.6, 1.6);
+      return switch (provider.shadowStyle) {
+        FloatingLyricShadowStyle.soft => [
+          Shadow(color: color, offset: Offset(drop * 0.6, drop), blurRadius: blur),
+        ],
+        FloatingLyricShadowStyle.outline => [
+          Shadow(color: color, offset: const Offset(-0.8, 0)),
+          Shadow(color: color, offset: const Offset(0.8, 0)),
+          Shadow(color: color, offset: const Offset(0, -0.8)),
+          Shadow(color: color, offset: const Offset(0, 0.8)),
+        ],
+        FloatingLyricShadowStyle.outlineShadow => [
+          Shadow(color: color, offset: const Offset(-0.8, 0)),
+          Shadow(color: color, offset: const Offset(0.8, 0)),
+          Shadow(color: color, offset: const Offset(0, -0.8)),
+          Shadow(color: color, offset: const Offset(0, 0.8)),
+          Shadow(color: color, offset: Offset(drop * 0.6, drop), blurRadius: blur),
+        ],
+      };
+    }
+
+    final secondarySize = fontSize * 0.58;
     return AetherSurface(
       level: AetherSurfaceLevel.flat,
       color: cfg.bgHover,
@@ -208,79 +259,128 @@ class _SettingsFloatingLyricPreviewState
           const SizedBox(height: 12),
           Opacity(
             opacity: provider.opacity,
-            child: Column(
-              children: [
-                Align(
-                  alignment: alignment,
-                  child: Stack(
-                    children: [
-                      if (provider.textShadowEnabled)
-                        Text(
-                          line,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: style.copyWith(
-                            color: Colors.transparent,
-                            shadows: [
-                              Shadow(
-                                color: provider.shadowColor,
-                                offset: const Offset(1.5, 1.5),
-                              ),
-                            ],
+            child: Container(
+              padding: provider.backdropOpacity > 0.001
+                  ? const EdgeInsets.symmetric(horizontal: 14, vertical: 10)
+                  : EdgeInsets.zero,
+              decoration: provider.backdropOpacity > 0.001
+                  ? BoxDecoration(
+                      color: const Color(0xFF0E1016).withValues(
+                        alpha: provider.backdropOpacity,
+                      ),
+                      borderRadius: BorderRadius.circular(AetherRadius.md),
+                    )
+                  : null,
+              child: Column(
+                children: [
+                  for (var i = 0; i < prevLines.length; i++) ...[
+                    Align(
+                      alignment: alignment,
+                      child: Text(
+                        prevLines[i],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: provider.unplayedColor.withValues(
+                            alpha:
+                                provider.unplayedColor.a *
+                                (i == prevLines.length - 1 ? 0.58 : 0.44),
+                          ),
+                          fontSize: secondarySize,
+                          shadows: textShadowsFor(
+                            i == prevLines.length - 1 ? 0.48 : 0.36,
+                            secondarySize,
                           ),
                         ),
-                      ShaderMask(
-                        blendMode: BlendMode.srcIn,
-                        shaderCallback: (bounds) => LinearGradient(
-                          colors: [
-                            provider.playedColor,
-                            provider.playedColor,
-                            provider.unplayedColor,
-                            provider.unplayedColor,
-                          ],
-                          stops: [0, _progress, _progress, 1],
-                        ).createShader(bounds),
-                        child: Text(
-                          line,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: style.copyWith(color: Colors.white),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (provider.showTranslation) ...[
-                  SizedBox(height: provider.lineGap * 0.20),
-                  Align(
-                    alignment: alignment,
-                    child: Text(
-                      '翻译行预览',
-                      style: TextStyle(
-                        color: provider.unplayedColor.withValues(
-                          alpha: provider.unplayedColor.a * 0.76,
-                        ),
-                        fontSize: fontSize * 0.60,
                       ),
                     ),
-                  ),
-                ],
-                if (provider.showNextLine) ...[
-                  SizedBox(height: provider.lineGap * 0.85),
+                    SizedBox(
+                      height: i == prevLines.length - 1
+                          ? provider.lineGap * 0.75
+                          : provider.lineGap * 0.45,
+                    ),
+                  ],
                   Align(
                     alignment: alignment,
-                    child: Text(
-                      '下一行歌词',
-                      style: TextStyle(
-                        color: provider.unplayedColor.withValues(
-                          alpha: provider.unplayedColor.a * 0.66,
+                    child: Stack(
+                      children: [
+                        if (provider.textShadowEnabled)
+                          Text(
+                            line,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: style.copyWith(
+                              color: Colors.transparent,
+                              shadows: textShadowsFor(0.9, fontSize),
+                            ),
+                          ),
+                        ShaderMask(
+                          blendMode: BlendMode.srcIn,
+                          shaderCallback: (bounds) => LinearGradient(
+                            colors: [
+                              provider.playedColor,
+                              provider.playedColor,
+                              provider.unplayedColor,
+                              provider.unplayedColor,
+                            ],
+                            stops: [0, _progress, _progress, 1],
+                          ).createShader(bounds),
+                          child: Text(
+                            line,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: style.copyWith(color: Colors.white),
+                          ),
                         ),
-                        fontSize: fontSize * 0.58,
-                      ),
+                      ],
                     ),
                   ),
+                  if (provider.showTranslation) ...[
+                    SizedBox(height: provider.lineGap * 0.20),
+                    Align(
+                      alignment: alignment,
+                      child: Text(
+                        '翻译行预览',
+                        style: TextStyle(
+                          color: provider.unplayedColor.withValues(
+                            alpha: provider.unplayedColor.a * 0.78,
+                          ),
+                          fontSize: fontSize * 0.60,
+                          shadows: textShadowsFor(0.62, fontSize * 0.60),
+                        ),
+                      ),
+                    ),
+                  ],
+                  for (var i = 0; i < nextLines.length; i++) ...[
+                    SizedBox(
+                      height: i == 0
+                          ? provider.lineGap * 0.8
+                          : provider.lineGap * 0.45,
+                    ),
+                    Align(
+                      alignment: alignment,
+                      child: Text(
+                        nextLines[i],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: provider.unplayedColor.withValues(
+                            alpha:
+                                provider.unplayedColor.a *
+                                (i == 0 ? 0.66 : 0.50),
+                          ),
+                          fontSize:
+                              i == 0 ? secondarySize : secondarySize * 0.92,
+                          shadows: textShadowsFor(
+                            i == 0 ? 0.52 : 0.38,
+                            i == 0 ? secondarySize : secondarySize * 0.92,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
           const SizedBox(height: 12),

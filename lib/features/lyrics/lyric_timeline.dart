@@ -59,6 +59,31 @@ class LyricTimeline {
     return explicit.isNotEmpty ? explicit : line.translation?.trim() ?? '';
   }
 
+  List<LyricPreviewLine> previewLinesBefore(
+    int activeIndex, {
+    required int count,
+    required bool showTranslation,
+  }) {
+    if (activeIndex <= 0 || activeIndex > lines.length || count <= 0) {
+      return const [];
+    }
+    final collected = <LyricPreviewLine>[];
+    for (var i = activeIndex - 1; i >= 0 && collected.length < count; i--) {
+      final line = lines[i];
+      final text = line.text.trim();
+      if (text.isEmpty) {
+        continue;
+      }
+      collected.add(
+        LyricPreviewLine(
+          text: text,
+          translation: showTranslation ? translationFor(line) : '',
+        ),
+      );
+    }
+    return collected.reversed.toList(growable: false);
+  }
+
   List<LyricPreviewLine> previewLinesAfter(
     int activeIndex, {
     required int count,

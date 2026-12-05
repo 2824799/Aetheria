@@ -198,30 +198,49 @@ class _FloatingLyricsBridgeState extends State<FloatingLyricsBridge> {
         lyric.timeline?.frameAt(positionMs) ?? const LyricFrame.empty();
     final songTitle = audio.playingSong?.title.trim() ?? '';
     final artist = audio.playingSong?.artist?.trim() ?? '';
-    final previews = settings.showNextLine
+    final previousPreviews =
+        lyric.timeline?.previewLinesBefore(
+          frame.activeIndex,
+          count: settings.previousLineCount,
+          showTranslation: settings.showTranslation,
+        ) ??
+        const <LyricPreviewLine>[];
+    final nextCount = settings.effectiveNextLineCount;
+    final previews = nextCount > 0
         ? (lyric.timeline?.previewLinesAfter(
                 frame.activeIndex,
-                count: settings.compactMultiline ? 4 : 1,
+                count: nextCount,
                 showTranslation: settings.showTranslation,
               ) ??
               const <LyricPreviewLine>[])
         : const <LyricPreviewLine>[];
     final activeText = frame.line.trim().isEmpty
-        ? (previews.isNotEmpty ? '···' : '')
+        ? (previews.isNotEmpty || previousPreviews.isNotEmpty ? '···' : '')
         : frame.line;
     final translation = settings.showTranslation ? frame.translation : '';
+    final previousLines = previousPreviews
+        .map((line) => line.text)
+        .toList(growable: false);
+    final previousTranslations = previousPreviews
+        .map((line) => line.translation)
+        .toList(growable: false);
     final nextLine = previews.isNotEmpty ? previews.first.text : '';
     final nextTranslation =
         previews.isNotEmpty ? previews.first.translation : '';
-    final contextLines = previews.skip(1).map((line) => line.text).toList();
+    final contextLines = previews
+        .skip(1)
+        .map((line) => line.text)
+        .toList(growable: false);
     final contextTranslations = previews
         .skip(1)
         .map((line) => line.translation)
-        .toList();
+        .toList(growable: false);
     final progress = frame.progress.clamp(0.0, 1.0);
     final payload = _SentFloatingLyricPayload(
       line: activeText,
       translation: translation,
+      previousLines: previousLines,
+      previousTranslations: previousTranslations,
       nextLine: nextLine,
       nextTranslation: nextTranslation,
       contextLines: contextLines,
@@ -240,6 +259,8 @@ class _FloatingLyricsBridgeState extends State<FloatingLyricsBridge> {
     await NativeAudioHelper.updateFloatingLyrics(<String, dynamic>{
       'line': activeText,
       'translation': translation,
+      'previousLines': previousLines,
+      'previousTranslations': previousTranslations,
       'nextLine': nextLine,
       'nextTranslation': nextTranslation,
       'contextLines': contextLines,
@@ -267,6 +288,8 @@ class _SentFloatingLyricPayload {
   const _SentFloatingLyricPayload({
     required this.line,
     required this.translation,
+    required this.previousLines,
+    required this.previousTranslations,
     required this.nextLine,
     required this.nextTranslation,
     required this.contextLines,
@@ -280,6 +303,8 @@ class _SentFloatingLyricPayload {
 
   final String line;
   final String translation;
+  final List<String> previousLines;
+  final List<String> previousTranslations;
   final String nextLine;
   final String nextTranslation;
   final List<String> contextLines;
@@ -303,6 +328,8 @@ class _SentFloatingLyricPayload {
           isPlaying == other.isPlaying &&
           songTitle == other.songTitle &&
           artist == other.artist &&
+          listEquals(previousLines, other.previousLines) &&
+          listEquals(previousTranslations, other.previousTranslations) &&
           listEquals(contextLines, other.contextLines) &&
           listEquals(contextTranslations, other.contextTranslations);
 
@@ -317,6 +344,8 @@ class _SentFloatingLyricPayload {
     isPlaying,
     songTitle,
     artist,
+    Object.hashAll(previousLines),
+    Object.hashAll(previousTranslations),
     Object.hashAll(contextLines),
     Object.hashAll(contextTranslations),
   );

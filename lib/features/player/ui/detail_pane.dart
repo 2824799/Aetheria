@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -63,15 +65,20 @@ class DetailPane extends StatelessWidget {
         border: Border(left: BorderSide(color: cfg.borderSubtle)),
         boxShadow: [
           BoxShadow(
-            color: cfg.scrim.withValues(alpha: 0.3),
-            blurRadius: 40,
-            offset: const Offset(-12, 0),
+            color: cfg.scrim.withValues(alpha: Platform.isLinux ? 0.18 : 0.28),
+            blurRadius: Platform.isLinux ? 14 : 32,
+            offset: Offset(Platform.isLinux ? -4 : -10, 0),
           ),
         ],
       ),
       child: Column(
         children: [
-          _Header(song: song, onClose: () => audio.setDetailOpen(false)),
+          RepaintBoundary(
+            child: _Header(
+              song: song,
+              onClose: () => audio.setDetailOpen(false),
+            ),
+          ),
           AetherTabBar(
             value: effectiveTab,
             onChanged: audio.setActiveTab,
@@ -85,7 +92,11 @@ class DetailPane extends StatelessWidget {
             ],
           ),
           Divider(height: 1, color: cfg.borderSubtle),
-          Expanded(child: _buildTab(effectiveTab, song, audio, cfg)),
+          Expanded(
+            child: RepaintBoundary(
+              child: _buildTab(effectiveTab, song, audio, cfg),
+            ),
+          ),
         ],
       ),
     );

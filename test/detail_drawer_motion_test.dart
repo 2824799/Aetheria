@@ -96,4 +96,74 @@ void main() {
       sync.dispose();
     });
   }
+
+  testWidgets('drawer left border can be dragged to resize and persists across restarts', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(1400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final library = TestLibrary()..songs = [testSong('0')];
+    final audio = TestAudio()
+      ..activeSong = library.songs.first
+      ..isDetailOpen = true;
+    final theme = UIThemeProvider();
+    final sync = TestSync();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<LibraryProvider>.value(value: library),
+          ChangeNotifierProvider<AudioPlayerProvider>.value(value: audio),
+          ChangeNotifierProvider<UIThemeProvider>.value(value: theme),
+          ChangeNotifierProvider<SyncProvider>.value(value: sync),
+        ],
+        child: MaterialApp(theme: theme.themeData, home: const MainLayout()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final handle = find.byKey(const ValueKey('detail-drawer-resize-handle'));
+    expect(handle, findsOneWidget);
+    expect(tester.getSize(find.byType(DetailPane)).width, closeTo(400, 1));
+
+    // Drag left border leftward -> expands drawer width.
+    await tester.drag(handle, const Offset(-140, 0));
+    await tester.pumpAndSettle();
+    final expandedWidth = tester.getSize(find.byType(DetailPane)).width;
+    expect(expandedWidth, greaterThan(500));
+    expect(theme.detailDrawerWidth, closeTo(expandedWidth, 1));
+
+    // Persists across restarts.
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      prefs.getDouble('aetheria-detail-drawer-width-v1'),
+      closeTo(expandedWidth, 1),
+    );
+
+    // Drag right sharply -> clamps at min width.
+    await tester.drag(handle, const Offset(400, 0));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byType(DetailPane)).width,
+      closeTo(UIThemeProvider.minDetailDrawerWidth, 1),
+    );
+
+    // Double-tap resets to default 400px.
+    await tester.tap(handle);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(handle);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byType(DetailPane)).width,
+      closeTo(UIThemeProvider.defaultDetailDrawerWidth, 1),
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    audio.dispose();
+    library.dispose();
+    theme.dispose();
+    sync.dispose();
+  });
 }

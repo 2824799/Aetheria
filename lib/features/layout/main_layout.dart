@@ -1,5 +1,6 @@
 import 'dart:async' show unawaited;
 import 'dart:io' show Platform;
+import 'dart:math' as math;
 import 'dart:ui' show AppExitResponse;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -273,6 +274,18 @@ class _MainLayoutState extends State<MainLayout>
     AppThemeConfig cfg,
   ) {
     final size = MediaQuery.sizeOf(context);
+    final themeProvider = context.read<UIThemeProvider>();
+    final contentWidth = math.max(
+      UIThemeProvider.minDetailDrawerWidth,
+      size.width - 232,
+    );
+    final maxDrawerWidth = math.max(
+      UIThemeProvider.minDetailDrawerWidth,
+      math.min(UIThemeProvider.maxDetailDrawerWidth, contentWidth - 48),
+    );
+    final drawerWidth = themeProvider.detailDrawerWidth
+        .clamp(UIThemeProvider.minDetailDrawerWidth, maxDrawerWidth)
+        .toDouble();
     // Large ambient glows force expensive off-screen blur every frame while
     // the drawer is animating on Linux. Hide them during the transition and
     // drop them entirely on Linux where the GPU cost is most noticeable.
@@ -346,11 +359,63 @@ class _MainLayoutState extends State<MainLayout>
                                             right: 0,
                                             top: 0,
                                             bottom: 0,
-                                            width: 400,
+                                            width: drawerWidth,
                                             child: SlideTransition(
                                               position: _drawerSlide,
-                                              child: const RepaintBoundary(
-                                                child: DetailPane(),
+                                              child: Stack(
+                                                children: [
+                                                  const Positioned.fill(
+                                                    child: RepaintBoundary(
+                                                      child: DetailPane(),
+                                                    ),
+                                                  ),
+                                                  Positioned(
+                                                    left: 0,
+                                                    top: 0,
+                                                    bottom: 0,
+                                                    width: 10,
+                                                    child:
+                                                        _DetailDrawerResizeHandle(
+                                                          width: drawerWidth,
+                                                          minWidth:
+                                                              UIThemeProvider
+                                                                  .minDetailDrawerWidth,
+                                                          maxWidth:
+                                                              maxDrawerWidth,
+                                                          onChanged: (next) {
+                                                            unawaited(
+                                                              themeProvider
+                                                                  .setDetailDrawerWidth(
+                                                                    next,
+                                                                    persist:
+                                                                        false,
+                                                                  ),
+                                                            );
+                                                          },
+                                                          onEnd: (next) {
+                                                            unawaited(
+                                                              themeProvider
+                                                                  .setDetailDrawerWidth(
+                                                                    next,
+                                                                    persist:
+                                                                        true,
+                                                                  ),
+                                                            );
+                                                          },
+                                                          onReset: () {
+                                                            unawaited(
+                                                              themeProvider
+                                                                  .setDetailDrawerWidth(
+                                                                    UIThemeProvider
+                                                                        .defaultDetailDrawerWidth,
+                                                                    persist:
+                                                                        true,
+                                                                  ),
+                                                            );
+                                                          },
+                                                        ),
+                                                  ),
+                                                ],
                                               ),
                                             ),
                                           ),
@@ -463,6 +528,98 @@ class _MainLayoutState extends State<MainLayout>
     } else {
       await syncProvider.denyIncomingRequest(request.id);
     }
+  }
+}
+
+class _DetailDrawerResizeHandle extends StatefulWidget {
+  const _DetailDrawerResizeHandle({
+    required this.width,
+    required this.minWidth,
+    required this.maxWidth,
+    required this.onChanged,
+    required this.onEnd,
+    required this.onReset,
+  });
+
+  final double width;
+  final double minWidth;
+  final double maxWidth;
+  final ValueChanged<double> onChanged;
+  final ValueChanged<double> onEnd;
+  final VoidCallback onReset;
+
+  @override
+  State<_DetailDrawerResizeHandle> createState() =>
+      _DetailDrawerResizeHandleState();
+}
+
+class _DetailDrawerResizeHandleState extends State<_DetailDrawerResizeHandle> {
+  bool _hovered = false;
+  bool _dragging = false;
+  double _dragWidth = UIThemeProvider.defaultDetailDrawerWidth;
+
+  void _finishDrag() {
+    if (!_dragging) return;
+    setState(() => _dragging = false);
+    widget.onEnd(_dragWidth);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cfg = context.tokens;
+    final active = _hovered || _dragging;
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeLeftRight,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        key: const ValueKey('detail-drawer-resize-handle'),
+        behavior: HitTestBehavior.translucent,
+        onDoubleTap: widget.onReset,
+        onHorizontalDragStart: (_) {
+          _dragWidth = widget.width;
+          setState(() => _dragging = true);
+        },
+        onHorizontalDragUpdate: (details) {
+          final next = (_dragWidth - details.delta.dx)
+              .clamp(widget.minWidth, widget.maxWidth)
+              .toDouble();
+          if ((next - _dragWidth).abs() >= 0.5) {
+            _dragWidth = next;
+            widget.onChanged(next);
+          }
+        },
+        onHorizontalDragEnd: (_) => _finishDrag(),
+        onHorizontalDragCancel: _finishDrag,
+        child: Tooltip(
+          message: '左右拖动调整宽度 · 双击恢复默认',
+          waitDuration: const Duration(milliseconds: 600),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: AnimatedContainer(
+              duration: AetherMotion.duration(context, AetherMotion.fast),
+              curve: AetherMotion.out,
+              width: active ? 3 : 1,
+              color: active
+                  ? cfg.accent.withValues(alpha: _dragging ? 0.9 : 0.65)
+                  : Colors.transparent,
+              child: active
+                  ? Center(
+                      child: Container(
+                        width: 3,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: cfg.accent,
+                          borderRadius: BorderRadius.circular(AetherRadius.full),
+                        ),
+                      ),
+                    )
+                  : null,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

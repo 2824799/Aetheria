@@ -7,22 +7,34 @@ using namespace aetheria;
 
 std::vector<uint32_t> Render(const std::string& alignment, double progress,
                              bool reference, bool shadow, int scale,
-                             const std::string& text = "歌词 Color gy À") {
+                             const std::string& text = "歌词 Color gy À",
+                             ShadowStyle shadow_style = ShadowStyle::kSoft,
+                             bool use_cache = false) {
   constexpr int width = 760, height = 110;
   cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width * scale, height * scale);
   cairo_surface_set_device_scale(surface, scale, scale);
   cairo_t* cr = cairo_create(surface);
   const auto line = CreateLineLayout(cr, text, 34, true, alignment, width - 44);
   Rgba played{1, 0.1, 0, 0.45}, unplayed{0.1, 0.4, 1, 0.45}, shade{0, 0, 0, 0.4};
-  if (reference) DrawLineWithShadow(cr, line.layout, 22, 12, played, shade,
-                                    line.font_size, shadow);
-  else DrawProgressLine(cr, line.layout, 22, 12, progress, played, unplayed,
-                        shade, line.font_size, shadow);
+  if (use_cache) {
+    ShadowMask mask = shadow ? CreateShadowMask(line.layout, line.font_size, scale, shadow_style) : ShadowMask{};
+    DrawProgressLineCached(cr, line.layout, shadow ? &mask : nullptr, 22, 12,
+                           reference ? 1.0 : progress, played, unplayed, shade,
+                           shadow);
+    DestroyShadowMask(&mask);
+  } else if (reference) {
+    DrawLineWithShadow(cr, line.layout, 22, 12, played, shade, line.font_size,
+                       shadow, shadow_style);
+  } else {
+    DrawProgressLine(cr, line.layout, 22, 12, progress, played, unplayed,
+                     shade, line.font_size, shadow, shadow_style);
+  }
   cairo_surface_flush(surface);
   const uint32_t* data = reinterpret_cast<uint32_t*>(cairo_image_surface_get_data(surface));
   std::vector<uint32_t> pixels(data, data + width * height * scale * scale);
   // Visual fixtures for independent inspection at a range of alignments/alphas.
-  if (scale == 1 && !reference && !shadow && text == "歌词 Color gy À") {
+  if (scale == 1 && !reference && !shadow && !use_cache &&
+      shadow_style == ShadowStyle::kSoft && text == "歌词 Color gy À") {
     const auto name = "/tmp/aetheria-lyric-" + alignment + "-" + std::to_string(int(progress * 100)) + ".png";
     cairo_surface_write_to_png(surface, name.c_str());
   }
@@ -58,5 +70,19 @@ int main() {
       }
     }
   }
-  std::cout << "Native lyric pixel tests passed (alignment, alpha, shadows, RTL, ellipsis, 1x/2x).\n";
+  // Verify cached shadow masks and all shadow styles (soft, outline, outline_shadow).
+  assert(ParseShadowStyle("soft") == ShadowStyle::kSoft);
+  assert(ParseShadowStyle("outline") == ShadowStyle::kOutline);
+  assert(ParseShadowStyle("outline_shadow") == ShadowStyle::kOutlineShadow);
+  for (const auto style : {ShadowStyle::kSoft, ShadowStyle::kOutline, ShadowStyle::kOutlineShadow}) {
+    for (const int scale : {1, 2}) {
+      const auto direct = Render("center", 0.5, false, true, scale, "再也不说害怕", style, false);
+      const auto cached = Render("center", 0.5, false, true, scale, "再也不说害怕", style, true);
+      assert(direct == cached);
+      const auto complete = Render("center", 1.0, false, true, scale, "再也不说害怕", style, true);
+      const auto ref = Render("center", 1.0, true, true, scale, "再也不说害怕", style, false);
+      assert(complete == ref);
+    }
+  }
+  std::cout << "Native lyric pixel tests passed (alignment, alpha, shadows, outline, cache, RTL, ellipsis, 1x/2x).\n";
 }

@@ -1,9 +1,11 @@
 import 'package:aetheria/core/providers/audio_player_provider.dart';
 import 'package:aetheria/core/providers/ui_theme_provider.dart';
 import 'package:aetheria/features/player/ui/lyrics/lyrics_synced_view.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _original = '''
 [00:01.000]A bright morning
@@ -227,6 +229,101 @@ void main() {
       await tester.dragFrom(centerPoint, const Offset(0, -50));
       await tester.pumpAndSettle();
       expect(scrollable.position.pixels, greaterThan(offsetBeforeCenterDrag));
+    },
+  );
+
+  testWidgets(
+    'mouse wheel scrolls smoothly across frames and typography popover updates & persists font size and line gap',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final audio = _TestAudioPlayer();
+      final theme = UIThemeProvider();
+      addTearDown(audio.dispose);
+      addTearDown(theme.dispose);
+      final manyLines = List.generate(
+        40,
+        (i) => '[00:${(i + 1).toString().padLeft(2, '0')}.000]Lyric line $i',
+      ).join('\n');
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AudioPlayerProvider>.value(value: audio),
+            ChangeNotifierProvider<UIThemeProvider>.value(value: theme),
+          ],
+          child: MaterialApp(
+            theme: theme.themeData,
+            home: Scaffold(
+              body: SizedBox(
+                width: 420,
+                height: 520,
+                child: SyncedLyricsView(
+                  content: manyLines,
+                  offsetMs: 0,
+                  cfg: AppThemeConfig.pink,
+                  allowSeekGuide: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Mouse wheel produces smooth multi-frame motion instead of a single jump.
+      final listCenter = tester.getCenter(find.byType(ListView));
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(pointer.hover(listCenter));
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, 120)));
+      await tester.pump();
+      final scrollable = tester.state<ScrollableState>(find.byType(Scrollable));
+      final firstFrame = scrollable.position.pixels;
+      await tester.pump(const Duration(milliseconds: 40));
+      final midFrame = scrollable.position.pixels;
+      await tester.pumpAndSettle();
+      final settled = scrollable.position.pixels;
+      expect(midFrame, greaterThan(firstFrame));
+      expect(settled, greaterThan(midFrame));
+
+      // Open bottom-right typography popover and adjust font size + line spacing.
+      final initialExtent =
+          tester.widget<ListView>(find.byType(ListView)).itemExtent!;
+      await tester.tap(find.byKey(const ValueKey('lyrics-typography-button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('lyrics-typography-popover')),
+        findsOneWidget,
+      );
+
+      final sliders = find.descendant(
+        of: find.byKey(const ValueKey('lyrics-typography-popover')),
+        matching: find.byType(Slider),
+      );
+      expect(sliders, findsNWidgets(2));
+      await tester.drag(sliders.at(0), const Offset(120, 0));
+      await tester.pumpAndSettle();
+      await tester.drag(sliders.at(1), const Offset(120, 0));
+      await tester.pumpAndSettle();
+
+      expect(theme.lyricsFontSize, greaterThan(UIThemeProvider.defaultLyricsFontSize));
+      expect(theme.lyricsLineGap, greaterThan(UIThemeProvider.defaultLyricsLineGap));
+      expect(
+        tester.widget<ListView>(find.byType(ListView)).itemExtent!,
+        greaterThan(initialExtent + 12),
+      );
+
+      // Persists across restarts.
+      final restoredTheme = UIThemeProvider();
+      addTearDown(restoredTheme.dispose);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(restoredTheme.lyricsFontSize, closeTo(theme.lyricsFontSize, 0.1));
+      expect(restoredTheme.lyricsLineGap, closeTo(theme.lyricsLineGap, 0.1));
+
+      // Reset returns to defaults cleanly.
+      await tester.tap(find.text('重置'));
+      await tester.pumpAndSettle();
+      expect(theme.lyricsFontSize, UIThemeProvider.defaultLyricsFontSize);
+      expect(theme.lyricsLineGap, UIThemeProvider.defaultLyricsLineGap);
     },
   );
 }

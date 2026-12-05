@@ -109,4 +109,46 @@ void main() {
       provider.dispose();
     });
   }
+
+  test(
+    'persists previous/next line counts, shadow style, backdrop opacity, and taller window height',
+    () async {
+      final provider = FloatingLyricsProvider();
+      await provider.load();
+      expect(provider.previousLineCount, 1);
+      expect(provider.nextLineCount, 2);
+      expect(provider.shadowStyle, FloatingLyricShadowStyle.soft);
+      expect(provider.backdropOpacity, 0.0);
+
+      await provider.setPreviousLineCount(3);
+      await provider.setNextLineCount(4);
+      await provider.setShadowStyle(FloatingLyricShadowStyle.outlineShadow);
+      await provider.setBackdropOpacity(0.45);
+      await provider.setWindowHeight(560);
+
+      final payload = provider.stylePayload();
+      expect(payload['previousLineCount'], 3);
+      expect(payload['nextLineCount'], 4);
+      expect(payload['shadowStyle'], 'outline_shadow');
+      expect(payload['backdropOpacity'], closeTo(0.45, 0.001));
+      expect(payload['windowHeight'], 560);
+
+      final restored = FloatingLyricsProvider();
+      await restored.load();
+      expect(restored.previousLineCount, 3);
+      expect(restored.nextLineCount, 4);
+      expect(restored.shadowStyle, FloatingLyricShadowStyle.outlineShadow);
+      expect(restored.backdropOpacity, closeTo(0.45, 0.001));
+      expect(restored.windowHeight, 560);
+
+      await restored.resetStyle();
+      expect(restored.previousLineCount, 1);
+      expect(restored.nextLineCount, 2);
+      expect(restored.shadowStyle, FloatingLyricShadowStyle.soft);
+      expect(restored.backdropOpacity, 0.0);
+
+      provider.dispose();
+      restored.dispose();
+    },
+  );
 }

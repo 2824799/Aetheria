@@ -137,10 +137,12 @@ class SettingsFloatingLyricsTab extends StatelessWidget {
           cfg: cfg,
           label: '窗口高度',
           valueText: '${provider.windowHeight.round()} px',
-          value: provider.windowHeight,
+          value: provider.windowHeight
+              .clamp(36, FloatingLyricsProvider.maxWindowHeight)
+              .toDouble(),
           min: 36,
-          max: 420,
-          divisions: 96,
+          max: FloatingLyricsProvider.maxWindowHeight,
+          divisions: 171,
           onChanged: provider.setWindowHeight,
         ),
         SettingsSliderRow(
@@ -165,6 +167,30 @@ class SettingsFloatingLyricsTab extends StatelessWidget {
         ),
         SettingsSliderRow(
           cfg: cfg,
+          label: '上方旧歌词',
+          valueText: '${provider.previousLineCount} 行',
+          value: provider.previousLineCount.toDouble(),
+          min: FloatingLyricsProvider.minPreviousLineCount.toDouble(),
+          max: FloatingLyricsProvider.maxPreviousLineCount.toDouble(),
+          divisions:
+              FloatingLyricsProvider.maxPreviousLineCount -
+              FloatingLyricsProvider.minPreviousLineCount,
+          onChanged: (v) => provider.setPreviousLineCount(v.round()),
+        ),
+        SettingsSliderRow(
+          cfg: cfg,
+          label: '下方新歌词',
+          valueText: '${provider.effectiveNextLineCount} 行',
+          value: provider.effectiveNextLineCount.toDouble(),
+          min: FloatingLyricsProvider.minNextLineCount.toDouble(),
+          max: FloatingLyricsProvider.maxNextLineCount.toDouble(),
+          divisions:
+              FloatingLyricsProvider.maxNextLineCount -
+              FloatingLyricsProvider.minNextLineCount,
+          onChanged: (v) => provider.setNextLineCount(v.round()),
+        ),
+        SettingsSliderRow(
+          cfg: cfg,
           label: '刷新帧率',
           valueText: '${provider.refreshFps} fps',
           value: provider.refreshFps.toDouble(),
@@ -183,6 +209,25 @@ class SettingsFloatingLyricsTab extends StatelessWidget {
           divisions: 16,
           onChanged: provider.setOpacity,
         ),
+        SettingsSliderRow(
+          cfg: cfg,
+          label: '背景衬底',
+          valueText: provider.backdropOpacity <= 0.001
+              ? '关闭'
+              : '${(provider.backdropOpacity * 100).round()}%',
+          value: provider.backdropOpacity,
+          min: 0.0,
+          max: 0.85,
+          divisions: 17,
+          onChanged: provider.setBackdropOpacity,
+        ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: AetherSpace.sm),
+          child: Text(
+            '浅色文字在纯白或复杂画面上对比度偏低；调高背景衬底或切换为精细描边可显著提升可读性。',
+            style: AetherType.captionStyle(cfg.textSecondary),
+          ),
+        ),
         AetherSwitchTile(
           title: '当前行加粗',
           value: provider.boldCurrentLine,
@@ -194,26 +239,37 @@ class SettingsFloatingLyricsTab extends StatelessWidget {
           onChanged: provider.setZoomCurrentLine,
         ),
         AetherSwitchTile(
-          title: '紧凑显示多行',
-          subtitle: '开启后会在下一行下面继续显示更多后续歌词，适合小字号窗口。',
-          value: provider.compactMultiline,
-          onChanged: provider.setCompactMultiline,
-        ),
-        AetherSwitchTile(
-          title: '文字阴影',
-          subtitle: '这里只控制文字描边/阴影；歌词框背景默认不会常驻显示。',
+          title: '文字阴影 / 描边',
+          subtitle: '阴影与描边仅绘制在字形外部并随副行透明度衰减，不会吞没字体原色。',
           value: provider.textShadowEnabled,
           onChanged: provider.setTextShadowEnabled,
         ),
+        if (provider.textShadowEnabled) ...[
+          const SizedBox(height: AetherSpace.xs),
+          AetherChoiceGroup<FloatingLyricShadowStyle>(
+            value: provider.shadowStyle,
+            onChanged: provider.setShadowStyle,
+            options: const [
+              AetherChoiceOption(
+                value: FloatingLyricShadowStyle.soft,
+                label: '柔和阴影',
+              ),
+              AetherChoiceOption(
+                value: FloatingLyricShadowStyle.outline,
+                label: '精细描边',
+              ),
+              AetherChoiceOption(
+                value: FloatingLyricShadowStyle.outlineShadow,
+                label: '描边+阴影',
+              ),
+            ],
+          ),
+          const SizedBox(height: AetherSpace.xs),
+        ],
         AetherSwitchTile(
           title: '显示翻译歌词',
           value: provider.showTranslation,
           onChanged: provider.setShowTranslation,
-        ),
-        AetherSwitchTile(
-          title: '显示下一行歌词',
-          value: provider.showNextLine,
-          onChanged: provider.setShowNextLine,
         ),
         const SizedBox(height: AetherSpace.md),
         Wrap(

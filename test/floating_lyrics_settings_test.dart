@@ -250,4 +250,62 @@ void main() {
       audio.dispose();
     },
   );
+
+  testWidgets(
+    'settings tab exposes previous/next line counts, shadow style, and backdrop opacity',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final provider = FloatingLyricsProvider();
+      final theme = UIThemeProvider();
+      await provider.load();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme.themeData,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ListenableBuilder(
+                listenable: provider,
+                builder: (context, _) => SettingsFloatingLyricsTab(
+                  cfg: theme.currentTheme,
+                  provider: provider,
+                  isDesktop: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('上方旧歌词'), findsOneWidget);
+      expect(find.text('下方新歌词'), findsOneWidget);
+      expect(find.text('背景衬底'), findsOneWidget);
+      expect(find.text('柔和阴影'), findsOneWidget);
+      expect(find.text('精细描边'), findsOneWidget);
+      expect(find.text('描边+阴影'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('精细描边'));
+      await tester.tap(find.text('精细描边'));
+      await tester.pumpAndSettle();
+      expect(provider.shadowStyle, FloatingLyricShadowStyle.outline);
+
+      final backdropRow = find.ancestor(
+        of: find.text('背景衬底'),
+        matching: find.byType(SettingsSliderRow),
+      );
+      final backdropSlider = find.descendant(
+        of: backdropRow,
+        matching: find.byType(Slider),
+      );
+      await tester.ensureVisible(backdropSlider);
+      await tester.drag(backdropSlider, const Offset(120, 0));
+      await tester.pumpAndSettle();
+      expect(provider.backdropOpacity, greaterThan(0.0));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      provider.dispose();
+      theme.dispose();
+    },
+  );
 }
