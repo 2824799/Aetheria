@@ -24,7 +24,6 @@ class MobileSongDetailSheet extends StatefulWidget {
 }
 
 class _MobileSongDetailSheetState extends State<MobileSongDetailSheet> {
-  String activeTab = 'lyrics';
   bool showVolumeSlider = false;
   late TextEditingController titleController;
   late TextEditingController artistController;
@@ -35,9 +34,6 @@ class _MobileSongDetailSheetState extends State<MobileSongDetailSheet> {
   @override
   void initState() {
     super.initState();
-    if (widget.initialSong.phigros != null) {
-      activeTab = 'phigros';
-    }
     titleController = TextEditingController(text: widget.initialSong.title);
     artistController = TextEditingController(
       text: widget.initialSong.artist ?? '未知歌手',
@@ -174,6 +170,10 @@ class _MobileSongDetailSheetState extends State<MobileSongDetailSheet> {
     );
 
     final isPlayingThisSong = audioProvider.playingSong?.id == song.id;
+    final hasPhigros = song.phigros != null;
+    final effectiveTab = !hasPhigros && audioProvider.activeTab == 'phigros'
+        ? 'lyrics'
+        : audioProvider.activeTab;
     return Container(
       height: MediaQuery.of(context).size.height * 0.95,
       decoration: BoxDecoration(
@@ -216,22 +216,22 @@ class _MobileSongDetailSheetState extends State<MobileSongDetailSheet> {
             ),
             Expanded(
               child: MobileDetailTab(
-                tab: activeTab,
+                tab: effectiveTab,
                 song: song,
                 audio: audioProvider,
                 onOpenLyricManager: () =>
-                    setState(() => activeTab = 'lyric_manager'),
+                    audioProvider.setActiveTab('lyric_manager'),
                 versionHeader: _buildVersionHeader(song, cfg),
               ),
             ),
             Divider(height: 1, color: cfg.borderSubtle),
             AetherTabBar(
-              value: activeTab,
-              onChanged: (id) => setState(() => activeTab = id),
+              value: effectiveTab,
+              onChanged: audioProvider.setActiveTab,
               fontSize: AetherType.bodySm,
               indicatorAtTop: true,
               tabs: [
-                if (song.phigros != null)
+                if (hasPhigros)
                   const AetherTabItem(id: 'phigros', label: '谱面与音效'),
                 const AetherTabItem(id: 'lyrics', label: '滚动歌词'),
                 const AetherTabItem(id: 'lyric_manager', label: '歌词管理'),

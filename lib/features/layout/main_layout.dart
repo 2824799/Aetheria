@@ -1,5 +1,6 @@
 import 'dart:async' show unawaited;
 import 'dart:io' show Platform;
+import 'dart:ui' show AppExitResponse;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -16,6 +17,7 @@ import 'package:aetheria/features/library/ui/main_content.dart';
 import 'package:aetheria/features/library/ui/song_table.dart';
 import 'package:aetheria/features/player/ui/play_bar.dart';
 import 'package:aetheria/features/player/ui/detail_pane.dart';
+import 'package:aetheria/features/layout/mobile/mobile_actions.dart';
 import 'package:aetheria/features/layout/mobile_layout.dart';
 
 class MainLayout extends StatefulWidget {
@@ -63,11 +65,31 @@ class _MainLayoutState extends State<MainLayout>
       if (!mounted) {
         return;
       }
-      await context.read<AudioPlayerProvider>().restorePlaybackState(
+      final audioProvider = context.read<AudioPlayerProvider>();
+      final wasDetailOpen = audioProvider.isDetailOpen;
+      await audioProvider.restorePlaybackState(
         libraryProvider.songs,
         libraryProvider.libraryPath,
       );
-      if (mounted) libraryProvider.backfillLoudness();
+      if (!mounted) {
+        return;
+      }
+      if (!wasDetailOpen &&
+          audioProvider.isDetailOpen &&
+          audioProvider.activeSong != null) {
+        final isMobile = MediaQuery.sizeOf(context).width < 768;
+        if (isMobile) {
+          mobileOpenSongDetail(
+            context,
+            audioProvider.activeSong!,
+            audioProvider,
+          );
+        } else {
+          _hasOpenedDetail = true;
+          _drawerController.value = 1;
+        }
+      }
+      libraryProvider.backfillLoudness();
     });
   }
 
@@ -78,13 +100,32 @@ class _MainLayoutState extends State<MainLayout>
     super.dispose();
   }
 
+  Future<void> _flushSessionPersistence() async {
+    if (!mounted) return;
+    final libraryProvider = context.read<LibraryProvider>();
+    final audioProvider = context.read<AudioPlayerProvider>();
+    await Future.wait([
+      _songTableController.flushScrollPersistence(),
+      libraryProvider.flushPendingPersistence(),
+      audioProvider.flushPendingPersistence(),
+    ]);
+  }
+
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    await _flushSessionPersistence().timeout(
+      const Duration(milliseconds: 500),
+      onTimeout: () {},
+    );
+    return AppExitResponse.exit;
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
-      _songTableController.flushScrollPersistence();
-      unawaited(context.read<AudioPlayerProvider>().flushPersistedPosition());
+      unawaited(_flushSessionPersistence());
       if (state != AppLifecycleState.detached) {
         _dismissKeyboard();
         _imeDismissedInBackground = true;

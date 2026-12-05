@@ -47,17 +47,21 @@ class _MobileLayoutState extends State<MobileLayout>
   static const double _miniPlayerReserve = 88;
 
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  final TextEditingController _searchController = TextEditingController();
+  late final TextEditingController _searchController;
   late final RestorableScrollController _scrollController;
   late final SongListScrollPersistence _scrollPersistence;
   final ValueNotifier<double> _tagCollapseFactor = ValueNotifier(0);
   late final MobileSongRevealer _revealer;
+  LibraryProvider? _observedLibrary;
   bool _imeDismissedInBackground = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _searchController = TextEditingController(
+      text: context.read<LibraryProvider>().searchQuery,
+    );
     _scrollController = RestorableScrollController(keepScrollOffset: false);
     _scrollPersistence = SongListScrollPersistence(
       viewport: SongListViewport.mobile,
@@ -68,8 +72,38 @@ class _MobileLayoutState extends State<MobileLayout>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final library = context.read<LibraryProvider>();
+    if (!identical(_observedLibrary, library)) {
+      _observedLibrary?.removeListener(_syncSearchControllerFromLibrary);
+      _observedLibrary = library;
+      library.addListener(_syncSearchControllerFromLibrary);
+      if (_searchController.text != library.searchQuery) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _syncSearchControllerFromLibrary();
+          }
+        });
+      }
+    }
+  }
+
+  void _syncSearchControllerFromLibrary() {
+    final query = _observedLibrary?.searchQuery;
+    if (query == null || _searchController.text == query) {
+      return;
+    }
+    _searchController.value = TextEditingValue(
+      text: query,
+      selection: TextSelection.collapsed(offset: query.length),
+    );
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _observedLibrary?.removeListener(_syncSearchControllerFromLibrary);
     _scrollPersistence.dispose();
     _searchController.dispose();
     _scrollController.dispose();
@@ -84,8 +118,9 @@ class _MobileLayoutState extends State<MobileLayout>
     if (state == AppLifecycleState.resumed) {
       _imeDismissedInBackground = false;
     } else {
-      _scrollPersistence.flushPendingPersist();
-      unawaited(context.read<AudioPlayerProvider>().flushPersistedPosition());
+      unawaited(_scrollPersistence.flushPendingPersist());
+      unawaited(context.read<LibraryProvider>().flushPendingPersistence());
+      unawaited(context.read<AudioPlayerProvider>().flushPendingPersistence());
       if (state != AppLifecycleState.detached && !_imeDismissedInBackground) {
         _imeDismissedInBackground = true;
         _dismissKeyboard();

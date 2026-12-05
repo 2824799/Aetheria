@@ -203,8 +203,10 @@ enum SongListViewport { desktop, mobile }
 class LibraryProvider extends ChangeNotifier {
   static const String _tagOrderPrefsKey = 'aetheria-tag-order-v1';
   static const String _activePlaylistPrefsKey = 'aetheria-active-playlist-v1';
+  static const String _viewStatePrefsKey = 'aetheria-library-view-state-v1';
   static const String _scrollOffsetsPrefsKey =
       'aetheria-song-list-scroll-offsets-v1';
+  static const String _filteredScopePrefix = 'filtered:';
 
   List<Song> songs = [];
   List<Tag> tags = [];
@@ -267,6 +269,13 @@ class LibraryProvider extends ChangeNotifier {
   List<PlatformInt64> selectedTags = [];
   List<PlatformInt64> excludedTags = [];
   String filterMode = 'AND'; // 'AND' or 'OR'
+  bool tagFilterExpanded = true;
+
+  /// Whether any search text or tag include/exclude filter is currently active.
+  bool get hasActiveFilters =>
+      searchQuery.isNotEmpty ||
+      selectedTags.isNotEmpty ||
+      excludedTags.isNotEmpty;
 
   String libraryPath = '';
 
@@ -288,6 +297,16 @@ class LibraryProvider extends ChangeNotifier {
   int _loadRequest = 0;
   int _playlistRequest = 0;
   bool _activePlaylistLoaded = false;
+  bool _viewStateLoaded = false;
+  bool _searchQueryDirty = false;
+  bool _tagFiltersDirty = false;
+  bool _filterModeDirty = false;
+  bool _phigrosChapterDirty = false;
+  bool _tagFilterExpandedDirty = false;
+  int _viewStatePersistSeq = 0;
+  Future<void>? _pendingActivePlaylistPersist;
+  Future<void>? _pendingViewStatePersist;
+  Future<void>? _pendingScrollPersist;
   String? _loadingPlaylistSongsId;
   final Map<SongListViewport, Map<String, double>> _songListScrollOffsets = {
     for (final viewport in SongListViewport.values) viewport: <String, double>{},
@@ -296,6 +315,7 @@ class LibraryProvider extends ChangeNotifier {
     for (final viewport in SongListViewport.values) viewport: <String>{},
   };
   bool _scrollOffsetsLoaded = false;
+  bool _scrollOffsetsDirty = false;
   Future<void>? _scrollOffsetsLoadFuture;
   int _scrollOffsetPersistSeq = 0;
   List<Song>? _displaySongsCache;
@@ -389,19 +409,168 @@ class LibraryProvider extends ChangeNotifier {
   Future<void> _saveActivePlaylistToPrefs(
     String? playlistId, {
     int? request,
-  }) async {
+  }) {
+    late final Future<void> future;
+    future = () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (request != null && request != _playlistRequest) {
+          return;
+        }
+        if (playlistId == null || playlistId.isEmpty) {
+          await prefs.remove(_activePlaylistPrefsKey);
+        } else {
+          await prefs.setString(_activePlaylistPrefsKey, playlistId);
+        }
+      } catch (_) {
+        // Pure Dart unit tests may run without a Flutter binding or prefs mock.
+      } finally {
+        if (identical(_pendingActivePlaylistPersist, future)) {
+          _pendingActivePlaylistPersist = null;
+        }
+      }
+    }();
+    _pendingActivePlaylistPersist = future;
+    return future;
+  }
+
+  static String _normalizeFilterMode(Object? raw) => raw == 'OR' ? 'OR' : 'AND';
+
+  static List<PlatformInt64> _decodeTagIds(
+    Object? raw, {
+    Set<PlatformInt64>? exclude,
+  }) {
+    if (raw is! List) return <PlatformInt64>[];
+    final seen = <PlatformInt64>{...?exclude};
+    final result = <PlatformInt64>[];
+    for (final entry in raw) {
+      int? value;
+      if (entry is int) {
+        value = entry;
+      } else if (entry is num && entry.toInt() == entry) {
+        value = entry.toInt();
+      } else if (entry is String) {
+        value = int.tryParse(entry);
+      }
+      if (value == null) continue;
+      final id = PlatformInt64Util.from(value);
+      if (seen.add(id)) {
+        result.add(id);
+      }
+    }
+    return result;
+  }
+
+  Future<void> _ensureViewStateLoaded() async {
+    if (_viewStateLoaded) return;
+    _viewStateLoaded = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (request != null && request != _playlistRequest) {
+      final raw = prefs.getString(_viewStatePrefsKey);
+      if (raw == null || raw.isEmpty) {
         return;
       }
-      if (playlistId == null || playlistId.isEmpty) {
-        await prefs.remove(_activePlaylistPrefsKey);
-      } else {
-        await prefs.setString(_activePlaylistPrefsKey, playlistId);
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        return;
+      }
+      if (!_searchQueryDirty && searchQuery.isEmpty) {
+        final savedQuery = decoded['searchQuery'];
+        if (savedQuery is String) {
+          searchQuery = savedQuery;
+        }
+      }
+      if (!_tagFiltersDirty && selectedTags.isEmpty && excludedTags.isEmpty) {
+        final restoredSelected = _decodeTagIds(decoded['selectedTags']);
+        final restoredExcluded = _decodeTagIds(
+          decoded['excludedTags'],
+          exclude: restoredSelected.toSet(),
+        );
+        selectedTags = restoredSelected;
+        excludedTags = restoredExcluded;
+      }
+      if (!_filterModeDirty) {
+        filterMode = _normalizeFilterMode(decoded['filterMode']);
+      }
+      if (!_phigrosChapterDirty && activePhigrosChapter == null) {
+        final savedChapter = decoded['activePhigrosChapter'];
+        if (savedChapter is String && savedChapter.isNotEmpty) {
+          activePhigrosChapter = savedChapter;
+        }
+      }
+      if (!_tagFilterExpandedDirty) {
+        final savedExpanded = decoded['tagFilterExpanded'];
+        if (savedExpanded is bool) {
+          tagFilterExpanded = savedExpanded;
+        }
       }
     } catch (_) {
       // Pure Dart unit tests may run without a Flutter binding or prefs mock.
+    }
+  }
+
+  String? _encodeViewState() {
+    final chapter = activePhigrosChapter;
+    final hasNonDefault =
+        searchQuery.isNotEmpty ||
+        selectedTags.isNotEmpty ||
+        excludedTags.isNotEmpty ||
+        filterMode != 'AND' ||
+        (chapter != null && chapter.isNotEmpty) ||
+        !tagFilterExpanded;
+    if (!hasNonDefault) {
+      return null;
+    }
+    return jsonEncode(<String, Object?>{
+      'searchQuery': searchQuery,
+      'selectedTags': [for (final id in selectedTags) id.toInt()],
+      'excludedTags': [for (final id in excludedTags) id.toInt()],
+      'filterMode': filterMode,
+      'activePhigrosChapter': chapter,
+      'tagFilterExpanded': tagFilterExpanded,
+    });
+  }
+
+  Future<void> _persistViewState() {
+    final seq = ++_viewStatePersistSeq;
+    final payload = _encodeViewState();
+    late final Future<void> future;
+    future = () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (seq != _viewStatePersistSeq) {
+          return;
+        }
+        if (payload == null) {
+          await prefs.remove(_viewStatePrefsKey);
+        } else {
+          await prefs.setString(_viewStatePrefsKey, payload);
+        }
+      } catch (_) {
+        // Pure Dart unit tests may run without a Flutter binding or prefs mock.
+      } finally {
+        if (identical(_pendingViewStatePersist, future)) {
+          _pendingViewStatePersist = null;
+        }
+      }
+    }();
+    _pendingViewStatePersist = future;
+    return future;
+  }
+
+  /// Flushes any dirty scroll offsets and awaits all in-flight session
+  /// persistence writes (active playlist, filters/search, scroll offsets).
+  Future<void> flushPendingPersistence() async {
+    if (_scrollOffsetsDirty) {
+      unawaited(persistSongListScrollOffsets());
+    }
+    final pending = <Future<void>>[
+      ?_pendingActivePlaylistPersist,
+      ?_pendingViewStatePersist,
+      ?_pendingScrollPersist,
+    ];
+    if (pending.isNotEmpty) {
+      await Future.wait(pending);
     }
   }
 
@@ -413,14 +582,7 @@ class LibraryProvider extends ChangeNotifier {
       _loadingPlaylistSongsId != null &&
       _loadingPlaylistSongsId == activePlaylistId;
 
-  /// Scroll-offset persistence key for the current unfiltered view, or null
-  /// when search/tag filters temporarily narrow the list.
-  String? get songListScrollScope {
-    if (searchQuery.isNotEmpty ||
-        selectedTags.isNotEmpty ||
-        excludedTags.isNotEmpty) {
-      return null;
-    }
+  String get _baseSongListScrollScope {
     final playlistId = activePlaylistId;
     if (playlistId == null) {
       return 'all';
@@ -429,6 +591,50 @@ class LibraryProvider extends ChangeNotifier {
       return 'playlist:$playlistId:$activePhigrosChapter';
     }
     return 'playlist:$playlistId';
+  }
+
+  String? get _activeFilterSignature {
+    if (!hasActiveFilters) {
+      return null;
+    }
+    final inc = [for (final id in selectedTags) id.toInt()]..sort();
+    final exc = [for (final id in excludedTags) id.toInt()]..sort();
+    return jsonEncode([filterMode, inc, exc, searchQuery]);
+  }
+
+  /// Scroll-offset persistence key for the current song list view.
+  ///
+  /// Unfiltered views use `'all'`, `'playlist:<id>'`, or
+  /// `'playlist:<id>:<chapter>'`. Filtered views (search or tag filters active)
+  /// use a separate canonical `'filtered:...'` scope so their scroll position
+  /// persists across restarts without overwriting the unfiltered list position.
+  String get songListScrollScope {
+    final base = _baseSongListScrollScope;
+    final filterSig = _activeFilterSignature;
+    if (filterSig == null) {
+      return base;
+    }
+    return '$_filteredScopePrefix${jsonEncode([base, filterSig])}';
+  }
+
+  static ({String base, String signature})? _parseFilteredScrollScope(
+    String key,
+  ) {
+    if (!key.startsWith(_filteredScopePrefix)) {
+      return null;
+    }
+    try {
+      final decoded = jsonDecode(key.substring(_filteredScopePrefix.length));
+      if (decoded is List &&
+          decoded.length == 2 &&
+          decoded[0] is String &&
+          decoded[1] is String) {
+        return (base: decoded[0] as String, signature: decoded[1] as String);
+      }
+    } catch (_) {
+      // Malformed scope keys are treated as invalid and pruned.
+    }
+    return null;
   }
 
   /// Returns the saved scroll offset for [viewport] and [scope], or `0.0`.
@@ -456,6 +662,7 @@ class LibraryProvider extends ChangeNotifier {
       return false;
     }
     _dirtyScrollScopes[viewport]!.add(scope);
+    _scrollOffsetsDirty = true;
     if (normalized == 0.0) {
       map.remove(scope);
     } else {
@@ -515,22 +722,32 @@ class LibraryProvider extends ChangeNotifier {
     return encoded.isEmpty ? null : jsonEncode(encoded);
   }
 
-  Future<void> persistSongListScrollOffsets() async {
+  Future<void> persistSongListScrollOffsets() {
     final seq = ++_scrollOffsetPersistSeq;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (seq != _scrollOffsetPersistSeq) {
-        return;
+    _scrollOffsetsDirty = false;
+    final payload = _encodeScrollOffsets();
+    late final Future<void> future;
+    future = () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (seq != _scrollOffsetPersistSeq) {
+          return;
+        }
+        if (payload == null) {
+          await prefs.remove(_scrollOffsetsPrefsKey);
+        } else {
+          await prefs.setString(_scrollOffsetsPrefsKey, payload);
+        }
+      } catch (_) {
+        // Pure Dart unit tests may run without a Flutter binding or prefs mock.
+      } finally {
+        if (identical(_pendingScrollPersist, future)) {
+          _pendingScrollPersist = null;
+        }
       }
-      final payload = _encodeScrollOffsets();
-      if (payload == null) {
-        await prefs.remove(_scrollOffsetsPrefsKey);
-      } else {
-        await prefs.setString(_scrollOffsetsPrefsKey, payload);
-      }
-    } catch (_) {
-      // Pure Dart unit tests may run without a Flutter binding or prefs mock.
-    }
+    }();
+    _pendingScrollPersist = future;
+    return future;
   }
 
   bool _matchesPlaylistId(String rest, String id) =>
@@ -541,17 +758,57 @@ class LibraryProvider extends ChangeNotifier {
     var removedAny = false;
     for (final viewport in SongListViewport.values) {
       final map = _songListScrollOffsets[viewport]!;
-      final keysToRemove = <String>[
-        for (final key in map.keys)
-          if (key.startsWith(prefix) &&
-              shouldRemove(key.substring(prefix.length)))
-            key,
-      ];
+      final keysToRemove = <String>[];
+      for (final key in map.keys) {
+        final String baseKey;
+        if (key.startsWith(_filteredScopePrefix)) {
+          final parsed = _parseFilteredScrollScope(key);
+          if (parsed == null) {
+            keysToRemove.add(key);
+            continue;
+          }
+          baseKey = parsed.base;
+        } else {
+          baseKey = key;
+        }
+        if (baseKey.startsWith(prefix) &&
+            shouldRemove(baseKey.substring(prefix.length))) {
+          keysToRemove.add(key);
+        }
+      }
       for (final key in keysToRemove) {
         map.remove(key);
         _dirtyScrollScopes[viewport]!.add(key);
         removedAny = true;
       }
+    }
+    if (removedAny) {
+      _scrollOffsetsDirty = true;
+    }
+    return removedAny;
+  }
+
+  bool _pruneStaleFilteredScrollOffsets() {
+    final currentSig = _activeFilterSignature;
+    var removedAny = false;
+    for (final viewport in SongListViewport.values) {
+      final map = _songListScrollOffsets[viewport]!;
+      final keysToRemove = <String>[];
+      for (final key in map.keys) {
+        if (!key.startsWith(_filteredScopePrefix)) continue;
+        final parsed = _parseFilteredScrollScope(key);
+        if (parsed == null || parsed.signature != currentSig) {
+          keysToRemove.add(key);
+        }
+      }
+      for (final key in keysToRemove) {
+        map.remove(key);
+        _dirtyScrollScopes[viewport]!.add(key);
+        removedAny = true;
+      }
+    }
+    if (removedAny) {
+      _scrollOffsetsDirty = true;
     }
     return removedAny;
   }
@@ -600,6 +857,7 @@ class LibraryProvider extends ChangeNotifier {
 
       await _ensureTagOrderLoaded();
       await _ensureActivePlaylistLoaded();
+      await _ensureViewStateLoaded();
       await ensureSongListScrollOffsetsLoaded();
       final playlistId = activePlaylistId;
       final (
@@ -628,20 +886,51 @@ class LibraryProvider extends ChangeNotifier {
       playlists = loadedPlaylists;
       libraryPath = loadedPath;
       songIdsWithLyrics = lyricSongIds.toSet();
-      if (_pruneMissingPlaylistScrollOffsets(loadedPlaylists)) {
-        unawaited(persistSongListScrollOffsets());
-      }
+      var viewStateChanged = false;
       if (activePlaylistId != null &&
           !loadedPlaylists.any((playlist) => playlist.id == activePlaylistId)) {
         final missingId = activePlaylistId;
         activePlaylistId = null;
         playlistSongIds = [];
-        activePhigrosChapter = null;
+        if (activePhigrosChapter != null) {
+          activePhigrosChapter = null;
+          viewStateChanged = true;
+        }
         if (missingId == playlistId) {
           unawaited(_saveActivePlaylistToPrefs(null));
         }
       } else if (activePlaylistId == playlistId) {
         playlistSongIds = loadedPlaylistSongIds;
+      }
+
+      if (selectedTags.isNotEmpty || excludedTags.isNotEmpty) {
+        final validTagIds = {for (final tag in loadedTags) tag.id};
+        final prevSelectedLen = selectedTags.length;
+        final prevExcludedLen = excludedTags.length;
+        selectedTags.removeWhere((id) => !validTagIds.contains(id));
+        excludedTags.removeWhere((id) => !validTagIds.contains(id));
+        if (selectedTags.length != prevSelectedLen ||
+            excludedTags.length != prevExcludedLen) {
+          viewStateChanged = true;
+        }
+      }
+
+      if (activePhigrosChapter != null &&
+          (!isPhigrosPlaylistActive ||
+              !phigrosChapters.contains(activePhigrosChapter))) {
+        activePhigrosChapter = null;
+        viewStateChanged = true;
+      }
+
+      if (viewStateChanged) {
+        unawaited(_persistViewState());
+      }
+      final prunedPlaylists = _pruneMissingPlaylistScrollOffsets(
+        loadedPlaylists,
+      );
+      final prunedFiltered = _pruneStaleFilteredScrollOffsets();
+      if (prunedPlaylists || prunedFiltered) {
+        unawaited(persistSongListScrollOffsets());
       }
     } catch (e) {
       if (request == _loadRequest) {
@@ -1143,8 +1432,15 @@ class LibraryProvider extends ChangeNotifier {
     return _mutate(() async {
       await music.deleteTag(tagId: tagId);
       // A deleted tag must not keep filtering the list invisibly.
-      selectedTags.remove(tagId);
-      excludedTags.remove(tagId);
+      final removedSelected = selectedTags.remove(tagId);
+      final removedExcluded = excludedTags.remove(tagId);
+      if (removedSelected || removedExcluded) {
+        _tagFiltersDirty = true;
+        if (_pruneStaleFilteredScrollOffsets()) {
+          await persistSongListScrollOffsets();
+        }
+        await _persistViewState();
+      }
       final pruned = _tagOrderConfig.pruneTagId(tagId.toInt());
       if (!identical(pruned, _tagOrderConfig)) {
         _tagOrderConfig = pruned;
@@ -1219,7 +1515,12 @@ class LibraryProvider extends ChangeNotifier {
         _loadingPlaylistSongsId = null;
         activePlaylistId = null;
         playlistSongIds = [];
+        final hadChapter = activePhigrosChapter != null;
         activePhigrosChapter = null;
+        if (hadChapter) {
+          _phigrosChapterDirty = true;
+          await _persistViewState();
+        }
         await _saveActivePlaylistToPrefs(null, request: request);
       }
       if (_removePlaylistScrollOffsets(id)) {
@@ -1260,9 +1561,12 @@ class LibraryProvider extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void setActivePhigrosChapter(String? chapter) {
-    if (activePhigrosChapter == chapter) return;
-    activePhigrosChapter = chapter;
+    final normalized = (chapter == null || chapter.isEmpty) ? null : chapter;
+    if (activePhigrosChapter == normalized) return;
+    _phigrosChapterDirty = true;
+    activePhigrosChapter = normalized;
     notifyListeners();
+    unawaited(_persistViewState());
   }
 
   Future<PhigrosImportResult> importPhigrosPackage(String packageDir) async {
@@ -1315,7 +1619,11 @@ class LibraryProvider extends ChangeNotifier {
     final request = ++_playlistRequest;
     _activePlaylistLoaded = true;
     activePlaylistId = playlistId;
-    activePhigrosChapter = null;
+    final hadChapter = activePhigrosChapter != null;
+    if (hadChapter) {
+      _phigrosChapterDirty = true;
+      activePhigrosChapter = null;
+    }
     playlistSongIds = [];
     _loadingPlaylistSongsId = playlistId;
     notifyListeners();
@@ -1323,12 +1631,19 @@ class LibraryProvider extends ChangeNotifier {
       playlistId,
       request: request,
     );
+    final chapterPersistFuture = hadChapter ? _persistViewState() : null;
     if (playlistId == null) {
       await persistFuture;
+      if (chapterPersistFuture != null) {
+        await chapterPersistFuture;
+      }
       return;
     }
     final ids = await _playlistSongIdsOrEmpty(playlistId);
     await persistFuture;
+    if (chapterPersistFuture != null) {
+      await chapterPersistFuture;
+    }
     if (request != _playlistRequest) {
       return;
     }
@@ -1374,39 +1689,62 @@ class LibraryProvider extends ChangeNotifier {
   // Filtering
   // ---------------------------------------------------------------------------
 
+  void _onFilterStateChanged() {
+    if (_pruneStaleFilteredScrollOffsets()) {
+      unawaited(persistSongListScrollOffsets());
+    }
+    notifyListeners();
+    unawaited(_persistViewState());
+  }
+
   void setSearchQuery(String query) {
     if (searchQuery == query) {
       return;
     }
+    _searchQueryDirty = true;
     searchQuery = query;
-    notifyListeners();
+    _onFilterStateChanged();
   }
 
   /// Cycles a tag through: unselected → required → excluded → unselected.
   void toggleTag(PlatformInt64 tagId) {
+    _tagFiltersDirty = true;
     if (selectedTags.remove(tagId)) {
       excludedTags.add(tagId);
     } else if (!excludedTags.remove(tagId)) {
       selectedTags.add(tagId);
     }
-    notifyListeners();
+    _onFilterStateChanged();
   }
 
   void clearTagFilters() {
     if (selectedTags.isEmpty && excludedTags.isEmpty) {
       return;
     }
+    _tagFiltersDirty = true;
     selectedTags = [];
     excludedTags = [];
-    notifyListeners();
+    _onFilterStateChanged();
   }
 
   void setFilterMode(String mode) {
-    if (filterMode == mode) {
+    final normalized = _normalizeFilterMode(mode);
+    if (filterMode == normalized) {
       return;
     }
-    filterMode = mode;
+    _filterModeDirty = true;
+    filterMode = normalized;
+    _onFilterStateChanged();
+  }
+
+  void setTagFilterExpanded(bool expanded) {
+    if (tagFilterExpanded == expanded) {
+      return;
+    }
+    _tagFilterExpandedDirty = true;
+    tagFilterExpanded = expanded;
     notifyListeners();
+    unawaited(_persistViewState());
   }
 
   List<Song> get displaySongs {

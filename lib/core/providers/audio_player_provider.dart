@@ -19,6 +19,17 @@ class AudioPlayerProvider extends ChangeNotifier {
   static const String _playbackVersionIdKey = 'aetheria-playback-version-id';
   static const String _playbackPositionMsKey = 'aetheria-playback-position-ms';
   static const String _playbackQueueIdsKey = 'aetheria-playback-queue-ids';
+  static const String _playModeKey = 'aetheria-playback-mode';
+  static const String _detailSongIdKey = 'aetheria-detail-song-id';
+  static const String _detailOpenKey = 'aetheria-detail-open';
+  static const String _detailTabKey = 'aetheria-detail-tab';
+  static const Set<String> _validDetailTabs = {
+    'phigros',
+    'lyrics',
+    'lyric_manager',
+    'tags',
+    'versions',
+  };
   static const String _volumeKey = 'aetheria-playback-volume';
   static const String _playAlongsideKey = 'play-alongside';
   static const String _volumeBalanceEnabledKey = 'volume-balance-enabled';
@@ -104,6 +115,14 @@ class AudioPlayerProvider extends ChangeNotifier {
   bool _isHandlingPlaybackEnd = false;
   bool _pollingPosition = false;
   bool _disposed = false;
+  bool _playModeDirty = false;
+  bool _detailStateDirty = false;
+  int _playbackPersistSeq = 0;
+  int _playModePersistSeq = 0;
+  int _detailPersistSeq = 0;
+  Future<void>? _pendingPlaybackPersist;
+  Future<void>? _pendingPlayModePersist;
+  Future<void>? _pendingDetailPersist;
 
   /// Whether the engine holds a stream for [playingVersion]. False after a
   /// restore or a failed start, in which case "play" opens the stream first.
@@ -150,6 +169,9 @@ class AudioPlayerProvider extends ChangeNotifier {
   Future<void> _readPreferences(SharedPreferences prefs) async {
     playAlongside = prefs.getBool(_playAlongsideKey) ?? false;
     volume = (prefs.getDouble(_volumeKey) ?? volume).clamp(0.0, 1.0).toDouble();
+    if (!_playModeDirty) {
+      playMode = _parsePlayMode(prefs.getString(_playModeKey));
+    }
     volumeBalanceEnabled = prefs.getBool(_volumeBalanceEnabledKey) ?? false;
     volumeBalanceStrength = prefs.getDouble(_volumeBalanceStrengthKey) ?? 0.5;
     pitchEnabled = prefs.getBool(_pitchEnabledKey) ?? false;
@@ -492,6 +514,24 @@ class AudioPlayerProvider extends ChangeNotifier {
       rubberbandVocalOnlyPitch: rubberbandVocalOnlyPitch,
       resamplerQuality: resamplerQuality,
     );
+  }
+
+  static PlayMode _parsePlayMode(String? value) {
+    return switch (value) {
+      'shuffle' => PlayMode.shuffle,
+      'single' => PlayMode.single,
+      _ => PlayMode.list,
+    };
+  }
+
+  static String _normalizeDetailTab(String? value, {Song? song}) {
+    if (value == null || !_validDetailTabs.contains(value)) {
+      return song?.phigros != null ? 'phigros' : 'lyrics';
+    }
+    if (value == 'phigros' && song?.phigros == null) {
+      return 'lyrics';
+    }
+    return value;
   }
 
   static String _normalizePitchAlgorithm(String? value) {
@@ -849,6 +889,20 @@ class AudioPlayerProvider extends ChangeNotifier {
     await _persistPlaybackPosition();
   }
 
+  /// Flushes the latest playback position and awaits all in-flight session
+  /// persistence writes (playback queue/track, play mode, detail panel state).
+  Future<void> flushPendingPersistence() async {
+    await flushPersistedPosition();
+    final pending = <Future<void>>[
+      ?_pendingPlaybackPersist,
+      ?_pendingPlayModePersist,
+      ?_pendingDetailPersist,
+    ];
+    if (pending.isNotEmpty) {
+      await Future.wait(pending);
+    }
+  }
+
   Future<void> _persistPlaybackPosition() async {
     try {
       final positionMs = currentPosition.inMilliseconds;
@@ -863,7 +917,8 @@ class AudioPlayerProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _persistPlaybackState() async {
+  Future<void> _persistPlaybackState() {
+    final seq = ++_playbackPersistSeq;
     final song = playingSong;
     final version = playingVersion;
     final positionMs = currentPosition.inMilliseconds;
@@ -871,23 +926,97 @@ class AudioPlayerProvider extends ChangeNotifier {
     final queueIds = currentQueue
         .map((entry) => entry.id)
         .toList(growable: false);
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (song == null || version == null) {
-        await _clearPersistedPlaybackState(prefs);
-        return;
+    late final Future<void> future;
+    future = () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (seq != _playbackPersistSeq) {
+          return;
+        }
+        if (song == null || version == null) {
+          await _clearPersistedPlaybackState(prefs);
+          return;
+        }
+        await prefs.setString(_playbackSongIdKey, song.id);
+        await prefs.setString(_playbackVersionIdKey, version.id);
+        await prefs.setInt(_playbackPositionMsKey, positionMs);
+        await prefs.setStringList(_playbackQueueIdsKey, queueIds);
+      } catch (_) {
+        // Resume-after-restart is a convenience; never fail playback over it.
+      } finally {
+        if (identical(_pendingPlaybackPersist, future)) {
+          _pendingPlaybackPersist = null;
+        }
       }
-      await prefs.setString(_playbackSongIdKey, song.id);
-      await prefs.setString(_playbackVersionIdKey, version.id);
-      await prefs.setInt(_playbackPositionMsKey, positionMs);
-      await prefs.setStringList(_playbackQueueIdsKey, queueIds);
-    } catch (_) {
-      // Resume-after-restart is a convenience; never fail playback over it.
-    }
+    }();
+    _pendingPlaybackPersist = future;
+    return future;
   }
 
-  /// Restores the song, version, queue and position saved by the last
-  /// session. The stream itself is opened lazily on the first "play".
+  Future<void> _persistPlayMode() {
+    final seq = ++_playModePersistSeq;
+    final mode = playMode;
+    late final Future<void> future;
+    future = () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (seq != _playModePersistSeq) {
+          return;
+        }
+        if (mode == PlayMode.list) {
+          await prefs.remove(_playModeKey);
+        } else {
+          await prefs.setString(_playModeKey, mode.name);
+        }
+      } catch (_) {
+        // Pure Dart tests or transient storage errors must not block controls.
+      } finally {
+        if (identical(_pendingPlayModePersist, future)) {
+          _pendingPlayModePersist = null;
+        }
+      }
+    }();
+    _pendingPlayModePersist = future;
+    return future;
+  }
+
+  Future<void> _persistDetailState() {
+    final seq = ++_detailPersistSeq;
+    final songId = activeSong?.id;
+    final open = isDetailOpen && songId != null;
+    final tab = activeTab;
+    late final Future<void> future;
+    future = () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (seq != _detailPersistSeq) {
+          return;
+        }
+        if (songId == null || songId.isEmpty) {
+          await prefs.remove(_detailSongIdKey);
+          await prefs.remove(_detailOpenKey);
+        } else {
+          await prefs.setString(_detailSongIdKey, songId);
+          await prefs.setBool(_detailOpenKey, open);
+        }
+        if (_validDetailTabs.contains(tab)) {
+          await prefs.setString(_detailTabKey, tab);
+        }
+      } catch (_) {
+        // Pure Dart tests or transient storage errors must not block controls.
+      } finally {
+        if (identical(_pendingDetailPersist, future)) {
+          _pendingDetailPersist = null;
+        }
+      }
+    }();
+    _pendingDetailPersist = future;
+    return future;
+  }
+
+  /// Restores the song, version, queue, position, play mode, and detail pane
+  /// state saved by the last session. The stream itself is opened lazily on the
+  /// first "play".
   Future<void> restorePlaybackState(
     List<Song> librarySongs,
     String libraryPath,
@@ -898,48 +1027,101 @@ class AudioPlayerProvider extends ChangeNotifier {
 
     try {
       final prefs = await SharedPreferences.getInstance();
+      final songsById = {for (final song in librarySongs) song.id: song};
+      _libraryPath = libraryPath;
+      var changed = false;
+
+      if (!_playModeDirty) {
+        final savedMode = _parsePlayMode(prefs.getString(_playModeKey));
+        if (playMode != savedMode) {
+          playMode = savedMode;
+          changed = true;
+        }
+      }
+
+      Song? restoredPlayingSong;
       final songId = prefs.getString(_playbackSongIdKey);
       final versionId = prefs.getString(_playbackVersionIdKey);
-      if (songId == null || versionId == null) {
-        return;
+      if (songId != null && versionId != null) {
+        final song = songsById[songId];
+        final version = song?.versions
+            .where((version) => version.id == versionId)
+            .firstOrNull;
+        if (song == null || version == null) {
+          await _clearPersistedPlaybackState(prefs);
+        } else {
+          final queueIds = <String>{
+            ...?prefs.getStringList(_playbackQueueIdsKey),
+          };
+          final queue = <Song>[
+            if (!queueIds.contains(song.id)) song,
+            for (final id in queueIds) ?songsById[id],
+          ];
+
+          restoredPlayingSong = song;
+          playingSong = song;
+          playingVersion = version;
+          currentQueue = queue;
+
+          totalDuration = Duration(
+            milliseconds: (version.duration * 1000).round(),
+          );
+          final savedPosition = Duration(
+            milliseconds: prefs.getInt(_playbackPositionMsKey) ?? 0,
+          );
+          currentPosition =
+              totalDuration > Duration.zero && savedPosition > totalDuration
+              ? totalDuration
+              : savedPosition;
+
+          isPlaying = false;
+          _hasPreparedPlayback = false;
+          _pendingRestorePosition = currentPosition;
+          changed = true;
+        }
       }
 
-      final songsById = {for (final song in librarySongs) song.id: song};
-      final song = songsById[songId];
-      final version = song?.versions
-          .where((version) => version.id == versionId)
-          .firstOrNull;
-      if (song == null || version == null) {
-        await _clearPersistedPlaybackState(prefs);
-        return;
+      if (!_detailStateDirty) {
+        final savedDetailSongId = prefs.getString(_detailSongIdKey);
+        final savedDetailOpen = prefs.getBool(_detailOpenKey) ?? false;
+        final savedDetailTab = prefs.getString(_detailTabKey);
+
+        Song? resolvedActiveSong;
+        var detailSongMissing = false;
+        if (savedDetailSongId != null && savedDetailSongId.isNotEmpty) {
+          resolvedActiveSong = songsById[savedDetailSongId];
+          if (resolvedActiveSong == null) {
+            detailSongMissing = true;
+          }
+        }
+        resolvedActiveSong ??= restoredPlayingSong;
+
+        final resolvedDetailOpen =
+            savedDetailOpen && resolvedActiveSong != null && !detailSongMissing;
+        final resolvedTab = _normalizeDetailTab(
+          savedDetailTab,
+          song: resolvedActiveSong,
+        );
+
+        if (activeSong?.id != resolvedActiveSong?.id ||
+            isDetailOpen != resolvedDetailOpen ||
+            activeTab != resolvedTab) {
+          activeSong = resolvedActiveSong;
+          isDetailOpen = resolvedDetailOpen;
+          activeTab = resolvedTab;
+          changed = true;
+        }
+
+        if (detailSongMissing) {
+          await prefs.remove(_detailSongIdKey);
+          await prefs.remove(_detailOpenKey);
+        }
       }
 
-      final queueIds = <String>{...?prefs.getStringList(_playbackQueueIdsKey)};
-      final queue = <Song>[
-        if (!queueIds.contains(song.id)) song,
-        for (final id in queueIds) ?songsById[id],
-      ];
-
-      activeSong = song;
-      playingSong = song;
-      playingVersion = version;
-      currentQueue = queue;
-      _libraryPath = libraryPath;
-
-      totalDuration = Duration(milliseconds: (version.duration * 1000).round());
-      final savedPosition = Duration(
-        milliseconds: prefs.getInt(_playbackPositionMsKey) ?? 0,
-      );
-      currentPosition =
-          totalDuration > Duration.zero && savedPosition > totalDuration
-          ? totalDuration
-          : savedPosition;
-
-      isPlaying = false;
-      _hasPreparedPlayback = false;
-      _pendingRestorePosition = currentPosition;
-      notifyListeners();
-      _updateNotification();
+      if (changed) {
+        notifyListeners();
+        _updateNotification();
+      }
     } catch (error) {
       debugPrint('Failed to restore playback state: $error');
     }
@@ -1009,6 +1191,8 @@ class AudioPlayerProvider extends ChangeNotifier {
     playingSong = null;
     playingVersion = null;
     activeSong = null;
+    isDetailOpen = false;
+    _detailStateDirty = true;
     currentQueue = [];
     currentPosition = Duration.zero;
     totalDuration = Duration.zero;
@@ -1075,14 +1259,16 @@ class AudioPlayerProvider extends ChangeNotifier {
   }
 
   void _selectVersion(Song song, AudioVersion version, String libraryPath) {
+    final changedSong = activeSong?.id != song.id;
     activeSong = song;
     playingSong = song;
     playingVersion = version;
     _libraryPath = libraryPath;
+    _detailStateDirty = true;
     totalDuration = Duration(milliseconds: (version.duration * 1000).round());
     _hasPreparedPlayback = false;
     _pendingRestorePosition = null;
-    if (song.phigros != null && activeTab == 'lyrics') {
+    if (changedSong && song.phigros != null && activeTab == 'lyrics') {
       activeTab = 'phigros';
     } else if (song.phigros == null && activeTab == 'phigros') {
       activeTab = 'lyrics';
@@ -1161,35 +1347,53 @@ class AudioPlayerProvider extends ChangeNotifier {
   }
 
   void togglePlayMode() {
+    _playModeDirty = true;
     playMode = switch (playMode) {
       PlayMode.list => PlayMode.shuffle,
       PlayMode.shuffle => PlayMode.single,
       PlayMode.single => PlayMode.list,
     };
     notifyListeners();
+    unawaited(_persistPlayMode());
   }
 
   // ---- Detail pane ----
 
   void setActiveSong(Song? song) {
+    _detailStateDirty = true;
+    final changedSong = activeSong?.id != song?.id;
     activeSong = song;
-    if (song != null && song.phigros != null && activeTab == 'lyrics') {
+    if (changedSong &&
+        song != null &&
+        song.phigros != null &&
+        activeTab == 'lyrics') {
       activeTab = 'phigros';
     } else if ((song == null || song.phigros == null) &&
         activeTab == 'phigros') {
       activeTab = 'lyrics';
     }
     notifyListeners();
+    unawaited(_persistDetailState());
   }
 
   void setDetailOpen(bool open) {
+    _detailStateDirty = true;
+    if (isDetailOpen == open) {
+      return;
+    }
     isDetailOpen = open;
     notifyListeners();
+    unawaited(_persistDetailState());
   }
 
   void setActiveTab(String tab) {
+    _detailStateDirty = true;
+    if (activeTab == tab) {
+      return;
+    }
     activeTab = tab;
     notifyListeners();
+    unawaited(_persistDetailState());
   }
 
   // ---- System notification (Android) ----
@@ -1198,6 +1402,9 @@ class AudioPlayerProvider extends ChangeNotifier {
     notifyListeners();
     _updateNotification();
     unawaited(_persistPlaybackState());
+    if (_detailStateDirty) {
+      unawaited(_persistDetailState());
+    }
   }
 
   Future<void> _handleNotificationAction(String action) async {
@@ -1250,7 +1457,9 @@ class AudioPlayerProvider extends ChangeNotifier {
     _positionTimer?.cancel();
     _outputInfoTimer?.cancel();
     _audioRouteChangeDebounce?.cancel();
-    unawaited(_persistPlaybackState());
+    if (playingSong != null && playingVersion != null) {
+      unawaited(_persistPlaybackState());
+    }
     if (Platform.isAndroid) {
       NativeAudioHelper.hideNotification();
     }

@@ -35,8 +35,8 @@ class SongTableController {
 
   bool get isRestoringScroll => _state?._scrollPersistence.isRestoring ?? false;
 
-  void flushScrollPersistence() =>
-      _state?._scrollPersistence.flushPendingPersist();
+  Future<void> flushScrollPersistence() =>
+      _state?._scrollPersistence.flushPendingPersist() ?? Future<void>.value();
 
   /// Scrolls [songId] into view. Returns false when it is not in the list.
   Future<bool> revealSong(String songId) async {

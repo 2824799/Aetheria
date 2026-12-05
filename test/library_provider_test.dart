@@ -1,3 +1,4 @@
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,6 +12,8 @@ Song _song(
   String title, {
   String? artist,
   List<AudioVersion> versions = const [],
+  List<Tag> tags = const [],
+  PhigrosSongMeta? phigros,
 }) {
   return Song(
     id: id,
@@ -19,7 +22,8 @@ Song _song(
     rating: 0,
     createdAt: '',
     versions: versions,
-    tags: const [],
+    tags: tags,
+    phigros: phigros,
   );
 }
 
@@ -39,6 +43,7 @@ AudioVersion _version(String id, String songId, String originalName) {
 
 class _FakeLibraryApi extends Fake implements RustLibApi {
   final List<Song> dbSongs = [];
+  final List<Tag> dbTags = [];
   final List<Playlist> dbPlaylists = [];
   final Map<String, List<String>> dbPlaylistSongs = {};
   final List<({String playlistId, List<String> songIds})> addPlaylistCalls = [];
@@ -48,6 +53,7 @@ class _FakeLibraryApi extends Fake implements RustLibApi {
 
   void reset() {
     dbSongs.clear();
+    dbTags.clear();
     dbPlaylists.clear();
     dbPlaylistSongs.clear();
     addPlaylistCalls.clear();
@@ -69,7 +75,12 @@ class _FakeLibraryApi extends Fake implements RustLibApi {
   }
 
   @override
-  Future<List<Tag>> crateApiMusicGetTags() async => const [];
+  Future<List<Tag>> crateApiMusicGetTags() async => List<Tag>.of(dbTags);
+
+  @override
+  Future<void> crateApiMusicDeleteTag({required PlatformInt64 tagId}) async {
+    dbTags.removeWhere((tag) => tag.id == tagId);
+  }
 
   @override
   Future<List<Playlist>> crateApiMusicGetPlaylists() async =>
@@ -526,14 +537,35 @@ void main() {
         );
         await session1.persistSongListScrollOffsets();
 
-        // Active search or tag filters temporarily hide the persisted scope.
+        // Active search or tag filters use separate filtered scopes without
+        // overwriting the unfiltered scope's saved offset.
         session1.setSearchQuery('Song');
-        expect(session1.songListScrollScope, isNull);
+        expect(session1.songListScrollScope, startsWith('filtered:'));
+        expect(
+          session1.savedSongListScrollOffset(
+            SongListViewport.desktop,
+            session1.songListScrollScope,
+          ),
+          0.0,
+        );
+        session1.recordSongListScrollOffset(
+          SongListViewport.desktop,
+          session1.songListScrollScope,
+          288.0,
+        );
         session1.setSearchQuery('');
         expect(session1.songListScrollScope, 'playlist:pl-phi:Legacy');
+        expect(
+          session1.savedSongListScrollOffset(
+            SongListViewport.desktop,
+            'playlist:pl-phi:Legacy',
+          ),
+          416.0,
+        );
         session1.toggleTag(1);
-        expect(session1.songListScrollScope, isNull);
+        expect(session1.songListScrollScope, startsWith('filtered:'));
         session1.clearTagFilters();
+        await session1.flushPendingPersistence();
 
         final session2 = LibraryProvider();
         addTearDown(session2.dispose);
@@ -642,6 +674,168 @@ void main() {
           0.0,
         );
       });
+    });
+
+    group('view filter & chapter persistence', () {
+      test(
+        'restores tag filters, filter mode, search query, tag expand state, Phigros chapter, and filtered scroll offset across restarts',
+        () async {
+          const tag1 = Tag(id: 1, name: 'JP');
+          const tag2 = Tag(id: 2, name: 'Live');
+          const phi = Playlist(
+            id: 'pl-phi',
+            name: 'Phigros',
+            createdAt: '',
+            kind: 'phigros',
+          );
+          api.dbTags.addAll([tag1, tag2]);
+          api.dbPlaylists.add(phi);
+          api.dbSongs.addAll([
+            _song(
+              's1',
+              'Alpha Song',
+              tags: const [tag1],
+              phigros: const PhigrosSongMeta(
+                phigrosId: 'phi-1',
+                chapter: 'Legacy',
+                composer: 'C1',
+                illustrator: 'I1',
+                selectedDifficulty: 'IN',
+                hitsoundMode: 'global',
+                charts: [],
+              ),
+            ),
+            _song(
+              's2',
+              'Beta Song',
+              tags: const [tag2],
+              phigros: const PhigrosSongMeta(
+                phigrosId: 'phi-2',
+                chapter: 'Main',
+                composer: 'C2',
+                illustrator: 'I2',
+                selectedDifficulty: 'IN',
+                hitsoundMode: 'global',
+                charts: [],
+              ),
+            ),
+          ]);
+          api.dbPlaylistSongs[phi.id] = ['s1', 's2'];
+
+          final session1 = LibraryProvider();
+          addTearDown(session1.dispose);
+          await session1.loadLibrary();
+          await session1.setActivePlaylist(phi.id);
+          session1.setActivePhigrosChapter('Legacy');
+          session1.recordSongListScrollOffset(
+            SongListViewport.desktop,
+            session1.songListScrollScope,
+            300.0,
+          );
+          session1.toggleTag(1); // selected: [1]
+          session1.toggleTag(2); // selected: [1, 2]
+          session1.toggleTag(2); // excluded: [2]
+          session1.setFilterMode('OR');
+          session1.setSearchQuery('Alpha');
+          session1.setTagFilterExpanded(false);
+          final filteredScope = session1.songListScrollScope;
+          expect(filteredScope, startsWith('filtered:'));
+          session1.recordSongListScrollOffset(
+            SongListViewport.desktop,
+            filteredScope,
+            520.0,
+          );
+          await session1.flushPendingPersistence();
+
+          final session2 = LibraryProvider();
+          addTearDown(session2.dispose);
+          await session2.loadLibrary();
+
+          expect(session2.activePlaylistId, phi.id);
+          expect(session2.activePhigrosChapter, 'Legacy');
+          expect(session2.selectedTags, [1]);
+          expect(session2.excludedTags, [2]);
+          expect(session2.filterMode, 'OR');
+          expect(session2.searchQuery, 'Alpha');
+          expect(session2.tagFilterExpanded, isFalse);
+          expect(session2.songListScrollScope, filteredScope);
+          expect(
+            session2.savedSongListScrollOffset(
+              SongListViewport.desktop,
+              filteredScope,
+            ),
+            520.0,
+          );
+          expect(
+            session2.savedSongListScrollOffset(
+              SongListViewport.desktop,
+              'playlist:pl-phi:Legacy',
+            ),
+            300.0,
+          );
+
+          // Switching playlist clears activePhigrosChapter across restarts too.
+          await session2.setActivePlaylist(null);
+          final session3 = LibraryProvider();
+          addTearDown(session3.dispose);
+          await session3.loadLibrary();
+          expect(session3.activePlaylistId, isNull);
+          expect(session3.activePhigrosChapter, isNull);
+          // Tag/search filters survive playlist switches across restarts.
+          expect(session3.selectedTags, [1]);
+          expect(session3.excludedTags, [2]);
+          expect(session3.searchQuery, 'Alpha');
+        },
+      );
+
+      test(
+        'prunes deleted tags and stale filtered scroll scopes across restarts',
+        () async {
+          const tag1 = Tag(id: 1, name: 'JP');
+          const tag2 = Tag(id: 2, name: 'Rock');
+          api.dbTags.addAll([tag1, tag2]);
+          api.dbSongs.add(_song('s1', 'Track', tags: const [tag1, tag2]));
+
+          final session1 = LibraryProvider();
+          addTearDown(session1.dispose);
+          await session1.loadLibrary();
+          session1.toggleTag(1);
+          session1.toggleTag(2);
+          final oldFilteredScope = session1.songListScrollScope;
+          session1.recordSongListScrollOffset(
+            SongListViewport.desktop,
+            oldFilteredScope,
+            400.0,
+          );
+          await session1.flushPendingPersistence();
+
+          // Tag 2 vanishes externally before the next session starts.
+          api.dbTags.removeWhere((t) => t.id == 2);
+
+          final session2 = LibraryProvider();
+          addTearDown(session2.dispose);
+          await session2.loadLibrary();
+          expect(session2.selectedTags, [1]);
+          expect(session2.excludedTags, isEmpty);
+          expect(
+            session2.savedSongListScrollOffset(
+              SongListViewport.desktop,
+              oldFilteredScope,
+            ),
+            0.0,
+          );
+
+          // Deleting tag 1 in-session clears persisted filter too.
+          await session2.deleteTag(1);
+          await session2.flushPendingPersistence();
+
+          final session3 = LibraryProvider();
+          addTearDown(session3.dispose);
+          await session3.loadLibrary();
+          expect(session3.selectedTags, isEmpty);
+          expect(session3.hasActiveFilters, isFalse);
+        },
+      );
     });
   });
 }

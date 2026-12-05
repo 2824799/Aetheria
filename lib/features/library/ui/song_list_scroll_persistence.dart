@@ -6,8 +6,8 @@ import 'package:aetheria/core/providers/library_provider.dart';
 import 'package:aetheria/features/library/ui/song_table/song_table_scroll_controller.dart';
 
 /// Persists and restores a song list's vertical scroll offset per view scope
-/// (All Songs, each playlist, and active Phigros chapter) across restarts and
-/// in-session playlist switches.
+/// (All Songs, each playlist, active Phigros chapter, and active filtered
+/// views) across restarts and in-session view switches.
 class SongListScrollPersistence {
   SongListScrollPersistence({
     required this.viewport,
@@ -52,6 +52,9 @@ class SongListScrollPersistence {
 
     if (!songsReady) {
       if (!_hasSyncedScope || _activeScope != scope) {
+        if (_hasSyncedScope && _activeScope != scope) {
+          unawaited(flushPendingPersist());
+        }
         _hasSyncedScope = true;
         _activeScope = scope;
         _pendingRestore = true;
@@ -62,6 +65,9 @@ class SongListScrollPersistence {
     }
 
     if (!_hasSyncedScope || _activeScope != scope || _pendingRestore) {
+      if (_hasSyncedScope && _activeScope != scope) {
+        unawaited(flushPendingPersist());
+      }
       _hasSyncedScope = true;
       _activeScope = scope;
       _pendingRestore = false;
@@ -148,31 +154,35 @@ class SongListScrollPersistence {
       return;
     }
     _hasDirtyPersist = true;
-    _persistTimer ??= Timer(_coalesceInterval, flushPendingPersist);
+    _persistTimer ??= Timer(
+      _coalesceInterval,
+      () => unawaited(flushPendingPersist()),
+    );
   }
 
   bool handleScrollEnd(ScrollEndNotification notification) {
     if (notification.metrics.axis == Axis.vertical && notification.depth == 0) {
-      flushPendingPersist();
+      unawaited(flushPendingPersist());
     }
     return false;
   }
 
-  void flushPendingPersist() {
+  Future<void> flushPendingPersist() {
     _persistTimer?.cancel();
     _persistTimer = null;
     if (!_hasDirtyPersist) {
-      return;
+      return Future<void>.value();
     }
     _hasDirtyPersist = false;
     final library = _library;
     if (library != null) {
-      unawaited(library.persistSongListScrollOffsets());
+      return library.persistSongListScrollOffsets();
     }
+    return Future<void>.value();
   }
 
   void dispose() {
     controller.removeListener(_handleScrollOffsetChanged);
-    flushPendingPersist();
+    unawaited(flushPendingPersist());
   }
 }

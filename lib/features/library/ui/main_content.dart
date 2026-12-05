@@ -29,11 +29,50 @@ class _MainContentState extends State<MainContent> {
   /// Scroll distance over which the tag pool folds away.
   static const double _tagCollapseDistance = 140;
 
-  final TextEditingController _searchController = TextEditingController();
+  late final TextEditingController _searchController;
   final ValueNotifier<double> _tagCollapseFactor = ValueNotifier(0);
+  LibraryProvider? _observedLibrary;
+
+  @override
+  void initState() {
+    super.initState();
+    _searchController = TextEditingController(
+      text: context.read<LibraryProvider>().searchQuery,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final library = context.read<LibraryProvider>();
+    if (!identical(_observedLibrary, library)) {
+      _observedLibrary?.removeListener(_syncSearchControllerFromLibrary);
+      _observedLibrary = library;
+      library.addListener(_syncSearchControllerFromLibrary);
+      if (_searchController.text != library.searchQuery) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _syncSearchControllerFromLibrary();
+          }
+        });
+      }
+    }
+  }
+
+  void _syncSearchControllerFromLibrary() {
+    final query = _observedLibrary?.searchQuery;
+    if (query == null || _searchController.text == query) {
+      return;
+    }
+    _searchController.value = TextEditingValue(
+      text: query,
+      selection: TextSelection.collapsed(offset: query.length),
+    );
+  }
 
   @override
   void dispose() {
+    _observedLibrary?.removeListener(_syncSearchControllerFromLibrary);
     _searchController.dispose();
     _tagCollapseFactor.dispose();
     super.dispose();

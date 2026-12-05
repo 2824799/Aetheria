@@ -48,12 +48,19 @@ void mobileOpenSongDetail(
   Song song,
   AudioPlayerProvider audio,
 ) {
-  audio.setActiveSong(song);
+  if (audio.activeSong?.id != song.id) {
+    audio.setActiveSong(song);
+  }
+  audio.setDetailOpen(true);
   showAetherSheet<void>(
     context: context,
     isScrollControlled: true,
     decorate: false,
     maxHeightFactor: 0.95,
     builder: (_) => MobileSongDetailSheet(initialSong: song),
-  );
+  ).whenComplete(() {
+    if (context.mounted) {
+      audio.setDetailOpen(false);
+    }
+  });
 }

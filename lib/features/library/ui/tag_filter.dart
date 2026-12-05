@@ -14,7 +14,7 @@ import 'package:aetheria/src/rust/models/song.dart';
 /// Tapping a tag cycles it: off → required → excluded → off. The tag pool
 /// folds away as the list scrolls ([scrollCollapseFactor] 0 → 1) and can be
 /// folded by hand from the header.
-class TagFilter extends StatefulWidget {
+class TagFilter extends StatelessWidget {
   const TagFilter({
     super.key,
     this.scrollCollapseFactor = 0,
@@ -24,17 +24,12 @@ class TagFilter extends StatefulWidget {
   final double scrollCollapseFactor;
   final VoidCallback? onExpandRequested;
 
-  @override
-  State<TagFilter> createState() => _TagFilterState();
-}
-
-class _TagFilterState extends State<TagFilter> {
-  bool _isExpanded = true;
-
-  void _toggleExpanded() {
-    setState(() => _isExpanded = !_isExpanded);
-    if (_isExpanded) {
-      widget.onExpandRequested?.call();
+  void _toggleExpanded(LibraryProvider library, bool currentlyVisible) {
+    if (currentlyVisible) {
+      library.setTagFilterExpanded(false);
+    } else {
+      library.setTagFilterExpanded(true);
+      onExpandRequested?.call();
     }
   }
 
@@ -42,9 +37,10 @@ class _TagFilterState extends State<TagFilter> {
   Widget build(BuildContext context) {
     final library = context.watch<LibraryProvider>();
     final cfg = context.tokens;
-    final poolFactor = _isExpanded
-        ? 1 - widget.scrollCollapseFactor.clamp(0.0, 1.0)
+    final poolFactor = library.tagFilterExpanded
+        ? 1 - scrollCollapseFactor.clamp(0.0, 1.0)
         : 0.0;
+    final isVisible = poolFactor > 0;
     final activeCount =
         library.selectedTags.length + library.excludedTags.length;
     final isWide = MediaQuery.sizeOf(context).width >= 768;
@@ -55,9 +51,9 @@ class _TagFilterState extends State<TagFilter> {
         Row(
           children: [
             _ExpandToggle(
-              expanded: poolFactor > 0,
+              expanded: isVisible,
               activeCount: activeCount,
-              onTap: _toggleExpanded,
+              onTap: () => _toggleExpanded(library, isVisible),
             ),
             const SizedBox(width: AetherSpace.md),
             _MatchModeSwitch(

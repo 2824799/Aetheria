@@ -100,12 +100,13 @@ class _Audio extends AudioPlayerProvider {
   Future<void> refreshAudioOutputInfo() async {}
 }
 
-Song _song(String id, {String? filepath}) => Song(
+Song _song(String id, {String? filepath, PhigrosSongMeta? phigros}) => Song(
   id: id,
   title: id,
   rating: 0,
   createdAt: '',
   tags: const [],
+  phigros: phigros,
   versions: [
     AudioVersion(
       id: 'v-$id',
@@ -293,6 +294,88 @@ void main() {
       if (Platform.isLinux) {
         expect(api.defaultDeviceProbeCalls, 0);
       }
+    },
+  );
+
+  test(
+    'restores playMode, queue, playback position, and independent detail pane state across restarts',
+    () async {
+      final songs = [_song('a'), _song('b'), _song('c')];
+      api.openGate.complete();
+
+      await audio.playSong(songs[0], [songs[2], songs[0]], library.path);
+      audio.togglePlayMode(); // list -> shuffle
+      audio.setActiveSong(songs[1]);
+      audio.setDetailOpen(true);
+      audio.setActiveTab('versions');
+      await audio.flushPendingPersistence();
+
+      final restored = _Audio();
+      addTearDown(restored.dispose);
+      await restored.restorePlaybackState(songs, library.path);
+
+      expect(restored.playMode, PlayMode.shuffle);
+      expect(restored.playingSong?.id, 'a');
+      expect(restored.playingVersion?.id, 'v-a');
+      expect(restored.currentQueue.map((s) => s.id), ['c', 'a']);
+      expect(restored.activeSong?.id, 'b');
+      expect(restored.isDetailOpen, isTrue);
+      expect(restored.activeTab, 'versions');
+
+      // Disposing an untouched instance before restore must not wipe prefs.
+      final earlyClosed = _Audio();
+      earlyClosed.dispose();
+      await Future<void>.delayed(Duration.zero);
+
+      final restoredAgain = _Audio();
+      addTearDown(restoredAgain.dispose);
+      await restoredAgain.restorePlaybackState(songs, library.path);
+      expect(restoredAgain.playingSong?.id, 'a');
+      expect(restoredAgain.activeSong?.id, 'b');
+      expect(restoredAgain.isDetailOpen, isTrue);
+    },
+  );
+
+  test(
+    'restores detail pane state even without an active playing track and handles missing songs or Phigros tabs',
+    () async {
+      final regular = _song('a');
+      final phi = _song(
+        'b',
+        phigros: const PhigrosSongMeta(
+          phigrosId: 'phi-b',
+          chapter: 'Legacy',
+          composer: 'Composer',
+          illustrator: 'Illustrator',
+          selectedDifficulty: 'IN',
+          hitsoundMode: 'global',
+          charts: [],
+        ),
+      );
+      final songs = [regular, phi];
+
+      audio.setActiveSong(phi);
+      expect(audio.activeTab, 'phigros');
+      // Explicitly switching a Phigros song to lyrics tab must survive reopen.
+      audio.setActiveTab('lyrics');
+      audio.setDetailOpen(true);
+      await audio.flushPendingPersistence();
+
+      final restored = _Audio();
+      addTearDown(restored.dispose);
+      await restored.restorePlaybackState(songs, library.path);
+      expect(restored.playingSong, isNull);
+      expect(restored.activeSong?.id, 'b');
+      expect(restored.isDetailOpen, isTrue);
+      expect(restored.activeTab, 'lyrics');
+
+      // If the previously opened song vanished, close detail instead of breaking.
+      final afterDelete = _Audio();
+      addTearDown(afterDelete.dispose);
+      await afterDelete.restorePlaybackState([regular], library.path);
+      expect(afterDelete.activeSong, isNull);
+      expect(afterDelete.isDetailOpen, isFalse);
+      expect(afterDelete.activeTab, 'lyrics');
     },
   );
 }
