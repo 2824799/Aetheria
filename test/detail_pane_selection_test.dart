@@ -3,6 +3,8 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:aetheria/core/providers/audio_player_provider.dart';
 import 'package:aetheria/core/providers/library_provider.dart';
 import 'package:aetheria/core/providers/ui_theme_provider.dart';
+import 'package:aetheria/core/widgets/aether_pressable.dart';
+import 'package:aetheria/features/player/ui/detail/editable_metadata_text.dart';
 import 'package:aetheria/features/player/ui/detail_pane.dart';
 import 'package:aetheria/features/player/ui/lyrics/lyrics_panel_widgets.dart';
 import 'package:aetheria/src/rust/models/song.dart';
@@ -399,4 +401,179 @@ void main() {
 
     expect(clipboardText, '我们的爱 - 黄霄雲.flac');
   });
+
+  testWidgets(
+    'EditableMetadataText renders a single border and keeps edit mode on repeat clicks and drags',
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    (tester) async {
+      const song = Song(
+        id: 'song-1',
+        title: '追梦赤子心',
+        artist: '早稻叽',
+        rating: 0,
+        createdAt: '',
+        versions: [],
+        tags: [],
+      );
+
+      final library = TestLibrary()..songs = [song];
+      final audio = TestAudio()
+        ..activeSong = song
+        ..activeTab = 'versions';
+      final theme = UIThemeProvider();
+      addTearDown(() {
+        library.dispose();
+        audio.dispose();
+        theme.dispose();
+      });
+
+      await tester.pumpWidget(
+        buildPaneHost(audio: audio, library: library, theme: theme),
+      );
+      await tester.pumpAndSettle();
+
+      final titleWidgetFinder = find.byType(EditableMetadataText).first;
+      final artistWidgetFinder = find.byType(EditableMetadataText).last;
+      final displayHeight = tester.getSize(titleWidgetFinder).height;
+      final titleRect = tester.getRect(find.text('追梦赤子心'));
+
+      Future<void> clickAt(
+        Offset pos, {
+        Duration hold = const Duration(milliseconds: 40),
+      }) async {
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.addPointer(location: pos);
+        await tester.pump();
+        await gesture.down(pos);
+        await tester.pump(hold);
+        await gesture.up();
+        await tester.pumpAndSettle();
+        await gesture.removePointer();
+      }
+
+      // 1. Enter edit mode (including a normal >100 ms human click).
+      await clickAt(titleRect.center, hold: const Duration(milliseconds: 120));
+      final editableFinder = find.descendant(
+        of: titleWidgetFinder,
+        matching: find.byType(EditableText),
+      );
+      expect(editableFinder, findsOneWidget);
+      expect(
+        tester.widget<EditableText>(editableFinder).controller.selection,
+        const TextSelection(baseOffset: 0, extentOffset: 5),
+      );
+      expect(tester.getSize(titleWidgetFinder).height, closeTo(displayHeight, 1.0));
+
+      // 2. Visual contract: active editor has no AetherPressable/SelectionArea
+      //    wrapper, only a single focus border, and no filled hover rectangle.
+      expect(
+        find.ancestor(
+          of: editableFinder,
+          matching: find.byType(AetherPressable),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.ancestor(
+          of: editableFinder,
+          matching: find.byType(SelectionArea),
+        ),
+        findsNothing,
+      );
+      final borderedDecorations = <BoxDecoration>[];
+      for (final element in find
+          .descendant(
+            of: titleWidgetFinder,
+            matching: find.byType(Container),
+          )
+          .evaluate()) {
+        final container = element.widget as Container;
+        for (final dec in [container.decoration, container.foregroundDecoration]) {
+          if (dec is BoxDecoration && dec.border != null) {
+            borderedDecorations.add(dec);
+          }
+        }
+      }
+      expect(borderedDecorations, hasLength(1));
+      expect(
+        borderedDecorations.single.borderRadius,
+        BorderRadius.circular(AetherRadius.sm),
+      );
+      final textField = tester.widget<TextField>(
+        find.descendant(of: titleWidgetFinder, matching: find.byType(TextField)),
+      );
+      expect(textField.decoration?.filled, isFalse);
+      expect(textField.decoration?.hoverColor, Colors.transparent);
+
+      // 3. Clicking again inside the text (both fast and >=100 ms holds) must
+      //    collapse select-all to a caret without cancelling edit mode.
+      final boxRect = tester.getRect(titleWidgetFinder);
+      final insideTextPos = Offset(boxRect.left + 32, boxRect.center.dy);
+      await clickAt(insideTextPos, hold: const Duration(milliseconds: 120));
+      expect(editableFinder, findsOneWidget);
+      final afterSecondClick = tester.widget<EditableText>(editableFinder);
+      expect(afterSecondClick.focusNode.hasFocus, isTrue);
+      expect(afterSecondClick.controller.selection.isCollapsed, isTrue);
+
+      await clickAt(
+        Offset(boxRect.right - 20, boxRect.center.dy),
+        hold: const Duration(milliseconds: 220),
+      );
+      expect(editableFinder, findsOneWidget);
+      expect(
+        tester.widget<EditableText>(editableFinder).controller.selection,
+        const TextSelection.collapsed(
+          offset: 5,
+          affinity: TextAffinity.upstream,
+        ),
+      );
+
+      // 4. Clicking inside the box padding or on the border edge stays in edit mode.
+      await clickAt(
+        Offset(boxRect.left + 3, boxRect.center.dy),
+        hold: const Duration(milliseconds: 120),
+      );
+      expect(editableFinder, findsOneWidget);
+      await clickAt(
+        Offset(boxRect.left + 1, boxRect.center.dy),
+        hold: const Duration(milliseconds: 40),
+      );
+      expect(editableFinder, findsOneWidget);
+
+      // 5. Slow drag inside the editor selects a substring without losing focus.
+      final drag = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await drag.addPointer(location: Offset(boxRect.left + 12, boxRect.center.dy));
+      await tester.pump();
+      await drag.down(Offset(boxRect.left + 12, boxRect.center.dy));
+      await tester.pump(const Duration(milliseconds: 150));
+      await drag.moveTo(Offset(boxRect.left + 64, boxRect.center.dy));
+      await tester.pump(const Duration(milliseconds: 40));
+      await drag.up();
+      await tester.pumpAndSettle();
+      await drag.removePointer();
+      expect(editableFinder, findsOneWidget);
+      expect(
+        tester.widget<EditableText>(editableFinder).controller.selection.isCollapsed,
+        isFalse,
+      );
+
+      // 6. Clicking directly on the sibling artist field commits title and
+      //    opens artist edit mode cleanly.
+      final artistRect = tester.getRect(artistWidgetFinder);
+      await clickAt(artistRect.center, hold: const Duration(milliseconds: 40));
+      expect(editableFinder, findsNothing);
+      final artistEditable = find.descendant(
+        of: artistWidgetFinder,
+        matching: find.byType(EditableText),
+      );
+      expect(artistEditable, findsOneWidget);
+
+      // 7. Escape cancels and exits edit mode.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(EditableText), findsNothing);
+    },
+  );
 }

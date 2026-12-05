@@ -69,6 +69,12 @@ class _EditableMetadataTextState extends State<EditableMetadataText> {
     }
   }
 
+  static const _borderWidth = 1.5;
+  static const _contentPadding = EdgeInsets.symmetric(
+    horizontal: AetherSpace.sm,
+    vertical: AetherSpace.xxs,
+  );
+
   void _startEditing() {
     if (_isEditing) return;
     setState(() {
@@ -76,7 +82,7 @@ class _EditableMetadataTextState extends State<EditableMetadataText> {
       _controller.text = widget.value;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || !_isEditing) return;
       _focusNode.requestFocus();
       _controller.selection = TextSelection(
         baseOffset: 0,
@@ -87,7 +93,9 @@ class _EditableMetadataTextState extends State<EditableMetadataText> {
 
   void _stopEditing() {
     setState(() => _isEditing = false);
-    _focusNode.unfocus();
+    if (_focusNode.hasFocus) {
+      _focusNode.unfocus();
+    }
   }
 
   void _cancel() {
@@ -128,46 +136,61 @@ class _EditableMetadataTextState extends State<EditableMetadataText> {
   Widget build(BuildContext context) {
     final cfg = context.tokens;
     final value = widget.value.trim();
-    final highlighted = _isHovered || _isEditing;
+    final radius = BorderRadius.circular(AetherRadius.sm);
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.text,
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      child: AetherPressable(
-        pressScale: 1,
-        cursor: _isEditing ? null : SystemMouseCursors.text,
-        onTap: _startEditing,
-        tooltip: _isEditing ? null : widget.tooltip,
-        child: AnimatedContainer(
-          duration: AetherMotion.duration(context, AetherMotion.press),
-          padding: const EdgeInsets.symmetric(
-            horizontal: AetherSpace.sm,
-            vertical: AetherSpace.xxs,
-          ),
-          decoration: BoxDecoration(
-            color: highlighted ? cfg.bgHover : Colors.transparent,
-            borderRadius: BorderRadius.circular(AetherRadius.sm),
-            border: Border.all(
-              color: _isEditing ? cfg.borderFocus : Colors.transparent,
+    final Widget content;
+    if (_isEditing) {
+      // Do not wrap the active TextField in AetherPressable or SelectionArea:
+      // AetherPressable would draw a second mismatched focus ring and intercept
+      // taps, while SelectionArea's mouse gesture recognizer steals focus on
+      // clicks held past kPressTimeout (100 ms).
+      content = TapRegion(
+        groupId: EditableText,
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: _handleKey,
+          child: AnimatedContainer(
+            duration: AetherMotion.duration(context, AetherMotion.press),
+            decoration: BoxDecoration(
+              color: cfg.bgHover,
+              borderRadius: radius,
+              border: Border.all(
+                color: cfg.borderFocus,
+                width: _borderWidth,
+              ),
+            ),
+            child: AetherTextField.plain(
+              controller: _controller,
+              focusNode: _focusNode,
+              textAlign: TextAlign.left,
+              enabled: !_isSaving,
+              onSubmitted: (_) => _commit(),
+              style: widget.style,
+              contentPadding: _contentPadding,
             ),
           ),
-          child: _isEditing
-              ? SelectionContainer.disabled(
-                  child: Focus(
-                    onKeyEvent: _handleKey,
-                    child: AetherTextField.plain(
-                      controller: _controller,
-                      focusNode: _focusNode,
-                      textAlign: TextAlign.left,
-                      enabled: !_isSaving,
-                      onSubmitted: (_) => _commit(),
-                      style: widget.style,
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  ),
-                )
-              : value.isEmpty
+        ),
+      );
+    } else {
+      final pressable = AetherPressable(
+        pressScale: 1,
+        borderRadius: radius,
+        cursor: SystemMouseCursors.text,
+        onTap: _startEditing,
+        tooltip: widget.tooltip,
+        child: AnimatedContainer(
+          duration: AetherMotion.duration(context, AetherMotion.press),
+          padding: _contentPadding,
+          decoration: BoxDecoration(
+            color: _isHovered ? cfg.bgHover : Colors.transparent,
+            borderRadius: radius,
+            border: Border.all(
+              color: Colors.transparent,
+              width: _borderWidth,
+            ),
+          ),
+          child: value.isEmpty
               ? SelectionContainer.disabled(
                   child: Text(
                     widget.emptyText,
@@ -183,7 +206,15 @@ class _EditableMetadataTextState extends State<EditableMetadataText> {
                   style: widget.style,
                 ),
         ),
-      ),
+      );
+      content = value.isEmpty ? pressable : SelectionArea(child: pressable);
+    }
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.text,
+      onEnter: (_) => setState(() => _isHovered = true),
+      onExit: (_) => setState(() => _isHovered = false),
+      child: content,
     );
   }
 }

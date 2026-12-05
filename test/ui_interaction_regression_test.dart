@@ -468,6 +468,42 @@ void main() {
       theme.dispose();
     },
   );
+
+  testWidgets(
+    'AetherPressable reparenting tooltip mid-press does not throw during finalizeTree',
+    (tester) async {
+      final tooltip = ValueNotifier<String?>(null);
+      addTearDown(tooltip.dispose);
+
+      await tester.pumpWidget(
+        _app(
+          ValueListenableBuilder<String?>(
+            valueListenable: tooltip,
+            builder: (_, tip, _) => AetherPressable(
+              tooltip: tip,
+              onTap: () {},
+              child: const SizedBox(width: 120, height: 40, child: Text('Tap')),
+            ),
+          ),
+        ),
+      );
+
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.text('Tap')),
+      );
+      await tester.pump();
+
+      // Toggling tooltip wraps GestureDetector in a Tooltip while pressed,
+      // disposing the old TapGestureRecognizer during finalizeTree.
+      tooltip.value = '提示';
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 Widget _app(Widget child) => MaterialApp(

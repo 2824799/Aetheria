@@ -1,6 +1,7 @@
 import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/gestures.dart' show kPrimaryButton, computeHitSlop;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:aetheria/core/theme/aetheria_theme.dart';
 import 'package:aetheria/core/theme/tokens/motion.dart';
@@ -101,12 +102,33 @@ class _AetherPressableState extends State<AetherPressable> {
     }
   }
 
+  void _cancelPressed() {
+    if (!_pressed) return;
+    final epoch = ++_pressEpoch;
+    _releasePending = false;
+    _pressedPointer = null;
+    // TapGestureRecognizer.dispose() triggers onTapCancel during tree
+    // finalization while the BuildOwner is locked. Defer the rebuild so
+    // unmounting or reparenting mid-press never throws.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      _pressed = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || epoch != _pressEpoch) return;
+        setState(() {});
+      });
+      return;
+    }
+    setState(() => _pressed = false);
+  }
+
   @override
   void didUpdateWidget(covariant AetherPressable oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_canInteract) {
       _pressed = false;
       _hovered = false;
+      _focused = false;
       _pressedPointer = null;
       _pressEpoch++;
     }
@@ -214,7 +236,7 @@ class _AetherPressableState extends State<AetherPressable> {
           },
           onTapCancel: () {
             if (!mounted) return;
-            _setPressed(false);
+            _cancelPressed();
           },
           child: Listener(
             onPointerDown: (event) {
@@ -243,7 +265,7 @@ class _AetherPressableState extends State<AetherPressable> {
             onPointerCancel: (event) {
               if (event.pointer != _pressedPointer) return;
               _pressedPointer = null;
-              _setPressed(false);
+              _cancelPressed();
             },
             child: child,
           ),
